@@ -123,6 +123,6 @@ async def test_allowed_host_other_methods_get_405(method: str) -> None:
 
 
 async def test_only_get_is_in_openapi() -> None:
-    async with client_for(make_app()) as client:
+    async with client_for(make_app(docs_enabled=True)) as client:
         schema = (await client.get("/openapi.json")).json()
     assert set(schema["paths"]["/health"]) == {"get"}

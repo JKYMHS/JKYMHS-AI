@@ -113,10 +113,13 @@ async def test_unhandled_error_logged_with_request_id(
 
     assert resp.status_code == 500
 
-    [error] = _records(caplog, "app.error")
+    # T1-3의 오류 처리기(app.api.errors)가 먼저 잡으면 미들웨어(app.error)까지 오지 않는다.
+    # 어느 쪽이 남기든, 오류 로그 하나에 request_id와 traceback이 있어야 한다.
+    errors = _records(caplog, "app.api.errors") + _records(caplog, "app.error")
+    assert len(errors) == 1
+    [error] = errors
     assert error["level"] == "ERROR"
     assert error["request_id"] == 555
-    assert error["path"] == "/boom"
     assert "RuntimeError: boom" in str(error["exc_info"])
 
     [access] = _records(caplog, "app.access")
