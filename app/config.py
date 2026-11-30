@@ -4,11 +4,12 @@
 비밀값은 `SecretStr`로 두어 로그·repr에 드러나지 않게 한다.
 """
 
+import ipaddress
 from functools import lru_cache
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import Field, SecretStr, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -43,6 +44,9 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     # API 문서(/docs, /redoc, /openapi.json). 운영에서는 끈다.
     docs_enabled: bool = False
+    # `GET /health`에 응답할 클라이언트 주소 (TRD 4, 8). 쉼표로 구분하며 CIDR도 받는다.
+    # Docker 브리지처럼 접근 경로가 다르면 그 주소를 더한다(예: `127.0.0.1,::1,172.17.0.1`).
+    health_allowed_hosts: Annotated[list[str], NoDecode] = ["127.0.0.1", "::1"]
 
     # DB (DB.md): AI 전용 계정. `ai` 스키마에 쓰고, 배치만 `jkymhs`를 읽는다.
     ai_db_host: str = "localhost"
@@ -57,6 +61,20 @@ class Settings(BaseSettings):
         if self.compose_call_timeout_sec >= self.compose_deadline_sec:
             raise ValueError("compose_call_timeout_sec must be less than compose_deadline_sec")
         return self
+
+    @field_validator("health_allowed_hosts", mode="before")
+    @classmethod
+    def _split_hosts(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [part.strip() for part in value.split(",") if part.strip()]
+        return value
+
+    @field_validator("health_allowed_hosts")
+    @classmethod
+    def _check_hosts(cls, value: list[str]) -> list[str]:
+        for host in value:
+            ipaddress.ip_network(host, strict=False)  # 잘못된 주소면 ValueError
+        return value
 
 
 @lru_cache
