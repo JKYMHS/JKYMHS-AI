@@ -55,6 +55,12 @@ class Settings(BaseSettings):
     ai_db_password: SecretStr = SecretStr("")
     ai_db_name: str = "ai"
     jkymhs_db_name: str = "jkymhs"
+    # 연결 풀 (워커 하나당). 워커 수 × (pool_size + max_overflow)가
+    # AI 계정의 MAX_USER_CONNECTIONS 10(DB.md 6) 안에 들어야 한다: 기본 2 × (3 + 2) = 10.
+    ai_db_pool_size: int = Field(default=3, gt=0)
+    ai_db_max_overflow: int = Field(default=2, ge=0)
+    ai_db_pool_pre_ping: bool = True
+    ai_db_pool_recycle_sec: int = Field(default=3600, gt=0)  # MySQL wait_timeout보다 짧게
 
     @model_validator(mode="after")
     def _check_timeouts(self) -> Self:
