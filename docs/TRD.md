@@ -48,7 +48,7 @@
 | 오케스트레이션 | 프레임워크 없음(LangGraph·LangChain 쓰지 않음). 일반 async 코드 | [확정] |
 | LLM SDK | 공식 `anthropic` Python SDK 1.x의 `AsyncAnthropic` | [확정 2026-12-01] |
 | LLM | 코스 구성: Claude Sonnet 5.5(`claude-sonnet-5-5`), effort `medium`. 장소 설명문 배치: 같은 모델·effort. 모델 ID와 effort는 설정값 | [확정 2026-12-01] Gemini에서 변경 |
-| 임베딩 | Anthropic은 임베딩 모델을 제공하지 않음. 개인화·재정렬(5단계)을 할 때 따로 정함. 1순위 후보: 115 서버에서 도는 오픈소스 다국어 모델, 사양이 부족하면 외부 임베딩 API | [미결] 결정 3 |
+| 임베딩 | **KURE-v1**(`nlpai-lab/KURE-v1`, MIT, BGE-M3를 한국어로 추가 학습, 5.68억 파라미터, 1024차원)을 115 서버에서 직접 실행. API 비용 없음, 데이터가 외부로 나가지 않음. Anthropic은 임베딩 모델을 제공하지 않음. 메모리 약 2.2GB(fp32), 경량화(int8 ONNX)하면 약 0.6–1GB(추정, 실측 필요). 서버 메모리가 부족하면 장소 임베딩은 개발 PC에서 만들어 넣고 서버는 요청마다 조건 문장만 임베딩 | 모델 [확정 2026-12-01]. 5단계를 할지는 결정 3 |
 | DB | SQLAlchemy 2.x(async) + `asyncmy`, 마이그레이션 Alembic(`ai` 스키마만) | [제안] |
 | 배포 | Docker, 115 인스턴스 안. Spring이 localhost로 호출 | [제안] Spring 담당과 확정 필요 |
 
@@ -316,7 +316,7 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
    ② 변경 감지: tour_modified_at, intro_fetched_at, content_details.fetched_at 중 가장 늦은 시각 > 워터마크
                + 원문 해시(source_hash)가 바뀐 것만
    ③ 설명문·태그·권장 체류 시간 생성 (Claude Message Batches API, 50% 할인) → place_profiles
-   ④ (개인화·재정렬을 쓸 때) 임베딩 → place_embeddings
+   ④ (개인화·재정렬을 쓸 때) KURE-v1로 설명문 임베딩 → place_embeddings
    ⑤ 워터마크 갱신, batch_runs 기록
 ```
 `contents.updated_at`은 동기화 때마다, `intro_fetched_at`은 30일마다 내용이 같아도 갱신됩니다. 그래서 시각은 후보를 고르는 데만 쓰고, 실제로 다시 만들지는 원문 해시로 정합니다. 30일마다 대상 대부분이 후보로 잡히지만, 해시 비교는 DB 조회만 하므로 LLM 비용은 들지 않습니다.
@@ -414,6 +414,7 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | `PROMPT_COMPOSE_VERSION` | 최신 검증 버전 |
 | `UVICORN_WORKERS` | 2 |
 | `LLM_MONTHLY_BUDGET_USD` | (팀 결정) |
+| `EMBED_MODEL` / `EMBED_DIM` | `nlpai-lab/KURE-v1` / 1024 (5단계에서 사용) |
 
 코스 성격 설명, 금지 표현, 기본 문장 템플릿은 코드가 아닌 설정 파일에 둡니다.
 
@@ -431,7 +432,7 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 |---|---|---|
 | 1 | 코스 구성 방식(LLM 중심 / 최적화 엔진 + LLM 이유) | 5.3–5.5 |
 | 2 | 개인화 방식(임베딩 사용 여부), 계약 건의 5 | 7.1 ④, 3.5 |
-| 3 | Anthropic API 키·조직 한도 확인, 임베딩 방식(5단계) | 10, 11 |
+| 3 | Anthropic API 키·조직 한도 확인, KURE-v1을 돌릴 서버 메모리(T0-6) | 1.3, 10, 11 |
 | 4 | 계약 건의(3.5) 수용 여부, 특히 4번(시각 계산 방식 공유) | 5.4 |
 | 5 | AI 배치용 view 제공 여부 | 2, DB.md |
 | 6 | 115 인스턴스 배포 확정과 사양(RAM) | 10 |

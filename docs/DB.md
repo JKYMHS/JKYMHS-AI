@@ -105,20 +105,20 @@ CREATE TABLE place_profiles (
 ```
 실내 여부와 반려동물은 Spring 값(`io_type`, `pet_allowed`)이 기준이라 태그에 넣지 않습니다.
 
-### 3.2 `place_embeddings`: 장소 임베딩 [미결: 결정 3]
+### 3.2 `place_embeddings`: 장소 임베딩 (KURE-v1) [5단계를 할지는 결정 3]
 
 ```sql
 CREATE TABLE place_embeddings (
   content_id   BIGINT       NOT NULL,
   model        VARCHAR(60)  NOT NULL,
-  dim          SMALLINT     NOT NULL,                    -- 기본 768
+  dim          SMALLINT     NOT NULL,                    -- KURE-v1은 1024
   vector       BLOB         NOT NULL,                    -- float32 little-endian
   source_hash  CHAR(64)     NOT NULL,                    -- place_profiles.source_hash와 같으면 재계산 생략
   updated_at   DATETIME(6)  NOT NULL,
   PRIMARY KEY (content_id, model)
 );
 ```
-임베딩 기반 개인화나 후보 재정렬을 하기로 정한 뒤에 만듭니다.
+모델은 KURE-v1(`model` = `nlpai-lab/KURE-v1`, 1024차원, 행당 약 4KB)로 정했습니다. 장소 3만 건이면 약 120MB입니다. 테이블은 임베딩 기반 개인화나 후보 재정렬을 하기로 정한 뒤(결정 3)에 만듭니다.
 
 ### 3.3 `course_outputs`: 코스 구성 결과 요약
 
