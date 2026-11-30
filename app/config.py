@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     llm_concurrency: int = Field(default=12, gt=0)
     course_overlap_max: float = Field(default=0.5, ge=0, le=1)
     reason_max_chars: int = Field(default=40, gt=0)
+    summary_max_chars: int = Field(default=60, gt=0)  # 코스 요약 길이 한도 (TRD 5.6)
+    title_max_chars: int = Field(default=20, gt=0)  # 코스 제목 길이 한도 (TRD 5.6)
     prompt_compose_version: str | None = None  # TRD 11: 최신 검증 버전 (프롬프트 작업에서 정함)
 
     # 운영 (TRD 10, 11)
