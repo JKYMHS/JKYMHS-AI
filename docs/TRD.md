@@ -162,12 +162,13 @@ AI 서버의 자체 점검(5.4)은 이 규칙을 그대로 따릅니다.
 | 4 | 시각 계산 방식 공유: `RouteService.estimate`의 식, 첫날 출발·둘째 날 시작 시각, 식사 칸이 시간표에 들어가는 방식 | AI 자체 점검이 Spring과 같은 시각을 계산해야 규칙 10을 미리 지킬 수 있음 |
 | 5 | (결정 3) `profile.recentContentIds` | 임베딩 기반 개인화 |
 | 6 | (나중에) `POST /v1/candidates/rank` | 인기 점수가 0인 동안 후보 풀 재정렬 |
-| 7 | 후보 수가 `placesPerDay.min × 일수`보다 적으면 `min`을 낮춰 보내기 | Spring은 후보가 "일수 × 2곳"만 넘으면 AI를 부름. 예: 당일·알찬 페이스(하루 4–5곳)에 후보 3곳이면 AI 코스도 기본 코스도 규칙 3을 지킬 수 없음 (T1-4에서 발견) |
+| 7 | 후보 수가 `placesPerDay.min × 일수`보다 적으면 `min`을 낮춰 보내기 | Spring은 후보가 "일수 × 2곳" 이상이면 AI를 부름. 예: 당일·알찬 페이스(`packed`, 하루 4–5곳)에 후보 3곳이면 AI 코스도 기본 코스도 규칙 3을 지킬 수 없음 (T1-4에서 발견) |
 
 **계약 해석 확인 사항** (T1-2에서 정함, T0-3에서 Spring 담당과 확인)
 - `restDays`는 `MON`–`SUN` 일곱 값만 받습니다(Spring `RecommendationWorker`가 요일 이름 앞 3글자를 보냄).
 - 응답의 `title`, `summary`, `reason`은 AI가 항상 채웁니다(Spring은 null을 허용).
 - 요청의 nullable 필드는 키가 빠져도 null로 읽습니다(Jackson과 같음).
+- enum 값(`companion`, `pace`, `timeOfDay`, `io`, `childAgeGroup`)은 정해진 값만 받습니다. 모르는 값이 오면 422가 되어 기본 추천 코스로 바뀌므로, Spring이 값을 추가하기 전에 알려 달라고 요청합니다.
 
 ---
 
@@ -175,7 +176,7 @@ AI 서버의 자체 점검(5.4)은 이 규칙을 그대로 따릅니다.
 
 | API | 용도 |
 |---|---|
-| `GET /health` | 프로세스 상태, DB 연결, Gemini 설정 확인. 인증 없음, localhost 전용 |
+| `GET /health` | 프로세스 상태와 설정 확인(`gemini_configured`, `api_key_configured`). DB 연결 확인은 DB를 쓰는 작업(T1-6)에서 확인 항목으로 추가합니다. 인증 없음. `HEALTH_ALLOWED_HOSTS`에 없는 주소에는 모든 메서드에 404. 하나라도 실패하면 본문 `status`가 `degraded`이고 HTTP는 200 |
 
 ---
 
@@ -234,7 +235,7 @@ id|이름|분류|실내|영업|쉬는요일|축제기간|필수|태그|권장체
 
 ### 5.4 자체 점검과 보정 (`repair`)
 
-3.4의 규칙 1–9를 그대로 검사하고, 규칙 10은 근사 시각으로 검사합니다(3.5 건의 4가 받아들여지면 Spring과 같은 식으로 바꿈).
+3.4의 규칙 1–10을 `app/rules/course_rules.py`로 검사합니다. 규칙 10의 시각 계산(`CourseTimeline`)과 이동 추정(`RouteService.estimate`)은 Spring `develop` 코드를 그대로 옮긴 것입니다(T3-2). Spring이 이 식이나 시각 상수를 바꾸면 따라 고칩니다(3.5 건의 4는 변경 시 알려 달라는 요청으로 바뀜).
 
 | 위반 | 보정 |
 |---|---|
@@ -278,13 +279,13 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 
 | 상황 | AI 서버 응답 | Spring 처리 |
 |---|---|---|
-| 인증 키 없음·불일치 | 401 `{"code": "UNAUTHORIZED"}`. 서버에 `AI_API_KEY`가 없으면 모든 요청 401 | 기본 추천 코스 |
+| 인증 키 없음·불일치 | 401 `{"code": "UNAUTHORIZED"}`. 서버에 `AI_API_KEY`가 없으면 인증이 필요한 요청(`/v1/*`)은 모두 401. 본문을 읽기 전에 인증을 먼저 확인 | 기본 추천 코스 |
 | 요청 형식 오류 | 422 `{"code": "INVALID_REQUEST"}` | 기본 추천 코스 |
 | 후보가 없음 | 422 `{"code": "NO_CANDIDATES"}` | 기본 추천 코스 (Spring이 먼저 걸러서 정상 흐름에서는 없음) |
 | Gemini 시간 초과·오류·한도 초과로 코스를 다 못 만듦 | 503 `{"code": "LLM_UNAVAILABLE"}` | 기본 추천 코스 |
 | 18초 초과 | 503 `{"code": "DEADLINE"}` | 기본 추천 코스 |
 | 그 밖의 오류 | 500 `{"code": "INTERNAL"}` | 기본 추천 코스 |
-| 없는 경로·허용하지 않는 메서드 | 404·405, 같은 `{code, message}` 형식 | – |
+| 없는 경로·허용하지 않는 메서드 | 404 `NOT_FOUND`·405 `METHOD_NOT_ALLOWED`, 같은 `{code, message}` 형식 | – |
 
 오류 본문에 내부 정보를 넣지 않습니다. 모든 요청의 `requestId`를 로그로 남깁니다.
 
@@ -333,7 +334,8 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 
 | 항목 | 규칙 |
 |---|---|
-| 서버 간 인증 | `Authorization: Bearer {AI_API_KEY}`. localhost에서만 받음 |
+| 서버 간 인증 | `Authorization: Bearer {AI_API_KEY}`. 외부 접근 차단은 배포에서 보장합니다: 컨테이너 포트를 `127.0.0.1:8000:8000`으로만 엽니다(T4-1). 앱은 `/health`에만 주소 제한을 둡니다 |
+| API 문서 | `/docs`·`/redoc`·`/openapi.json`은 `DOCS_ENABLED=false`(기본)에서 꺼짐. 로컬 개발에서만 켬 |
 | DB 권한 | `ai` 스키마 전체, `jkymhs`는 콘텐츠 view(또는 콘텐츠 테이블) SELECT만 (DB.md 6) |
 | LLM 계정 | 결제 계정이 연결된 Cloud 프로젝트로만 호출 |
 | LLM에 보내지 않는 것 | 사용자 식별 정보, 출발지 좌표 |
@@ -381,6 +383,8 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | `AI_DB_HOST` / `AI_DB_PORT` / `AI_DB_USER` / `AI_DB_PASSWORD` | `localhost` / 3306 / – / (비밀값) |
 | `AI_DB_NAME` / `JKYMHS_DB_NAME` | `ai` / `jkymhs` |
 | `HEALTH_ALLOWED_HOSTS` | `127.0.0.1,::1` (쉼표 구분, CIDR 허용) |
+| `DOCS_ENABLED` | `false` |
+| `AI_DB_POOL_SIZE` / `AI_DB_MAX_OVERFLOW` | 3 / 2 (워커 2개 × 5 = 계정 최대 연결 10과 같게) |
 | `GEMINI_COMPOSE_MODEL` / `GEMINI_BATCH_MODEL` | `gemini-2.5-flash` |
 | `GEMINI_EMBED_MODEL` | (확인 필요) |
 | `COMPOSE_DEADLINE_SEC` | 18 |
