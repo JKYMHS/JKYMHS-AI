@@ -33,3 +33,10 @@ jobs:
 
       - name: Test
         run: uv run pytest
+
+      # 운영 이미지(Dockerfile)와 같은 의존성만 설치하고 import가 되는지 확인한다.
+      # dev 의존성(httpx 등)에만 있는 패키지를 운영 코드가 쓰면 여기서 실패한다.
+      - name: Import check (runtime deps only)
+        run: |
+          uv sync --no-dev --frozen
+          uv run --no-dev python -c "import app.main, app.llm"

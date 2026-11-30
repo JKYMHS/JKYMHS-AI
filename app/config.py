@@ -33,7 +33,9 @@ class Settings(BaseSettings):
     compose_call_timeout_sec: float = Field(default=12, gt=0)
     compose_thinking_budget: int = Field(default=0, ge=0)
     compose_max_output_tokens: int = Field(default=1024, gt=0)
-    llm_concurrency: int = Field(default=24, gt=0)
+    # 프로세스(uvicorn 워커)당 Gemini 동시 호출 수. 세마포어가 워커마다 따로 있으므로
+    # 서버 전체 상한은 UVICORN_WORKERS × LLM_CONCURRENCY (기본 2 × 12 = 24, TRD 5.3).
+    llm_concurrency: int = Field(default=12, gt=0)
     course_overlap_max: float = Field(default=0.5, ge=0, le=1)
     reason_max_chars: int = Field(default=40, gt=0)
     prompt_compose_version: str | None = None  # TRD 11: 최신 검증 버전 (프롬프트 작업에서 정함)
