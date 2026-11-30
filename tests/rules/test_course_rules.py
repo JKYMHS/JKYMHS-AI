@@ -221,6 +221,18 @@ def test_rule8_unknown_rest_days_are_not_checked() -> None:
     assert validate(req, three_of(day(1, 1))) == []
 
 
+def test_rule8_skips_required_place_on_rest_day() -> None:
+    """꼭 포함 장소는 쉬는 요일에 넣어도 위반이 아니다.
+
+    Spring `CourseValidator`는 required면 `checkDate`를 건너뛴다.
+    """
+    required = request([place(1, rest_days=["MON"], required=True)], min_per_day=1, max_per_day=1)
+    normal = request([place(1, rest_days=["MON"])], min_per_day=1, max_per_day=1)
+
+    assert validate(required, three_of(day(1, 1))) == []
+    assert validate(normal, three_of(day(1, 1))) == each_course("1는 2026-11-09(MONDAY)에 쉽니다.")
+
+
 def test_rule9_kids_end_after_20() -> None:
     req = request([place(1)], kids=True, min_per_day=1, max_per_day=1, first_day_start=time(19, 0))
 
@@ -283,6 +295,21 @@ def test_rule10_shows_clamped_time_past_midnight() -> None:
 
     assert validate(req, three_of(day(1, 1))) == each_course(
         "1 방문 시각 22:32~23:59이 영업시간 09:00~23:00 밖입니다."
+    )
+
+
+def test_rule10_skips_required_place_outside_hours() -> None:
+    """꼭 포함 장소는 영업시간 밖이어도 위반이 아니다.
+
+    Spring `CourseValidator`는 required면 `checkOpen`을 건너뛴다.
+    """
+    required = request([place(1, "09:00", "10:30", required=True)], min_per_day=1, max_per_day=1)
+    normal = request([place(1, "09:00", "10:30")], min_per_day=1, max_per_day=1)
+
+    # 10:02~11:32로 10:30 마감을 넘긴다
+    assert validate(required, three_of(day(1, 1))) == []
+    assert validate(normal, three_of(day(1, 1))) == each_course(
+        "1 방문 시각 10:02~11:32이 영업시간 09:00~10:30 밖입니다."
     )
 
 
