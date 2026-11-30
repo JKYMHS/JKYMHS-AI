@@ -5,7 +5,9 @@
 - 길이 한도(`REASON_MAX_CHARS`·`SUMMARY_MAX_CHARS`·`TITLE_MAX_CHARS`)를 넘거나, 비었거나,
   금지 표현(`config/reason_rules.json`)이 있으면 그 문장만 기본 문장으로 바꾼다. 코스는 그대로다.
 - 추천 이유의 기본 문장은 `"{분류} · {동행}에게 추천"`, 제목·요약의 기본 문장은 코스 성격
-  (`config/course_themes.json`)의 것이다.
+  (`config/course_themes.json`)의 것이다. 기본 문장도 같은 기준으로 다시 검사해서, 걸리면
+  (분류 이름에 금지 표현이 있거나 한도를 넘으면) 더 짧은 대체 문장을 쓴다 (`pick_default`).
+- 길이 한도는 `Settings`에서 받는다.
 - 결과에는 바꾼 곳과 이유(길이 초과·빈 문장·금지 표현 이름)만 남긴다. 원문은 남기지 않는다
   (CLAUDE.md: 응답 원문 저장 금지). 바꾼 수는 `ai_call_logs.violations_json`에 쓴다 (TRD 5.6).
 """
@@ -24,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator,
 from pydantic.alias_generators import to_camel
 
 from app.compose.themes import CourseThemes, load_themes
+from app.config import Settings, get_settings
 from app.contract import Candidate, Course
 from app.contract.models import Companion
 
@@ -59,6 +62,10 @@ class ReasonRules(_ConfigModel):
     default_reason: str = Field(min_length=1)
     """`{category}`는 후보의 소분류 이름, `{companion}`은 동행 라벨."""
     default_reason_no_category: str = Field(min_length=1)
+    fallback_reason: str = Field(min_length=1)
+    """기본 문장이 모두 걸릴 때의 마지막 대체 문장."""
+    fallback_title: str = Field(min_length=1)
+    fallback_summary: str = Field(min_length=1)
     companion_labels: dict[str, str]
 
     _compiled: list[tuple[str, re.Pattern[str]]] = PrivateAttr(default_factory=list)
@@ -80,11 +87,21 @@ class ReasonRules(_ConfigModel):
                 return label
         return None
 
-    def default_reason_for(self, candidate: Candidate | None, companion: Companion) -> str:
+    def default_reasons_for(self, candidate: Candidate | None, companion: Companion) -> list[str]:
+        """추천 이유 기본 문장 후보 (앞의 것부터 쓴다)."""
         label = self.companion_labels[companion]
+        options = []
         if candidate is not None and candidate.category:
-            return self.default_reason.format(category=candidate.category, companion=label)
-        return self.default_reason_no_category.format(companion=label)
+            options.append(self.default_reason.format(category=candidate.category, companion=label))
+        options.append(self.default_reason_no_category.format(companion=label))
+        options.append(self.fallback_reason)
+        return options
+
+    def default_reason_for(
+        self, candidate: Candidate | None, companion: Companion, max_chars: int
+    ) -> str:
+        """검사를 통과하는 추천 이유 기본 문장."""
+        return pick_default(self.default_reasons_for(candidate, companion), max_chars, self)
 
 
 @lru_cache
@@ -147,21 +164,41 @@ def check_text(text: str, max_chars: int, rules: ReasonRules) -> tuple[Cause, st
     return None
 
 
+def pick_default(options: Sequence[str], max_chars: int, rules: ReasonRules) -> str:
+    """기본 문장 후보 중 검사를 통과하는 첫 문장.
+
+    1. 자르지 않고 한도 안에 드는 것
+    2. 한도(`[:max_chars]`)에서 자른 것 (자른 뒤 다시 검사한다)
+    3. 그래도 없으면 마지막 후보를 한도에서 자른 것
+    """
+    for option in options:
+        if check_text(option, max_chars, rules) is None:
+            return option
+    for option in options:
+        cut = option[:max_chars].rstrip()
+        if check_text(cut, max_chars, rules) is None:
+            return cut
+    return options[-1][:max_chars]
+
+
 def sanitize_reasons(
     courses: Sequence[Course],
     candidates: Sequence[Candidate],
     *,
     companion: Companion,
-    reason_max_chars: int = 40,
-    summary_max_chars: int = 60,
-    title_max_chars: int = 20,
+    settings: Settings | None = None,
     rules: ReasonRules | None = None,
     themes: CourseThemes | None = None,
 ) -> ReasonResult:
     """기준을 어긴 추천 이유·제목·요약만 기본 문장으로 바꾼 새 코스 목록을 돌려준다.
 
-    입력 코스는 바꾸지 않는다. 기본 문장도 길이 한도를 넘으면 한도에서 자른다.
+    길이 한도는 `settings`(없으면 `get_settings()`)의 `REASON_MAX_CHARS`·`SUMMARY_MAX_CHARS`·
+    `TITLE_MAX_CHARS`다. 입력 코스는 바꾸지 않는다.
     """
+    settings = settings or get_settings()
+    reason_max_chars = settings.reason_max_chars
+    summary_max_chars = settings.summary_max_chars
+    title_max_chars = settings.title_max_chars
     rules = rules or load_reason_rules()
     themes = themes or load_themes()
     by_id: dict[int, Candidate] = {}
@@ -177,11 +214,13 @@ def sanitize_reasons(
 
         problem = check_text(course.title, title_max_chars, rules)
         if problem is not None:
-            course.title = theme.title[:title_max_chars]
+            course.title = pick_default([theme.title, rules.fallback_title], title_max_chars, rules)
             fixes.append(ReasonFix(number, "title", problem[0], problem[1]))
         problem = check_text(course.summary, summary_max_chars, rules)
         if problem is not None:
-            course.summary = theme.summary[:summary_max_chars]
+            course.summary = pick_default(
+                [theme.summary, rules.fallback_summary], summary_max_chars, rules
+            )
             fixes.append(ReasonFix(number, "summary", problem[0], problem[1]))
 
         for day in course.days:
@@ -189,8 +228,9 @@ def sanitize_reasons(
                 problem = check_text(item.reason, reason_max_chars, rules)
                 if problem is None:
                     continue
-                default = rules.default_reason_for(by_id.get(item.content_id), companion)
-                item.reason = default[:reason_max_chars]
+                item.reason = rules.default_reason_for(
+                    by_id.get(item.content_id), companion, reason_max_chars
+                )
                 fixes.append(
                     ReasonFix(
                         number,

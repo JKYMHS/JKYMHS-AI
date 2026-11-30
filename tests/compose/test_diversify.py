@@ -6,9 +6,14 @@ import pytest
 
 from app.compose.diversify import diversify, overlap, place_ids
 from app.compose.themes import load_themes
+from app.config import Settings
 from app.contract import AiCourseResponse, Course
 from app.rules import validate
 from tests.rules.helpers import course, day, place, request, response
+
+
+def settings(**values: Any) -> Settings:
+    return Settings(_env_file=None, **values)
 
 
 def courses_of(*id_lists: tuple[int, ...]) -> list[Course]:
@@ -100,7 +105,7 @@ def test_limit_is_configurable() -> None:
     original = courses_of((1, 2, 3), (1, 4, 5), (7, 8, 9))
 
     assert diversify(req, original).swaps == []  # 1/3 ≤ 0.5
-    strict = diversify(req, original, overlap_max=0.0)
+    strict = diversify(req, original, settings=settings(course_overlap_max=0.0))
     assert overlap(strict.courses[0], strict.courses[1]) == 0.0
 
 
@@ -136,7 +141,7 @@ def test_required_places_are_never_swapped() -> None:
     req = one_day([place(1, required=True)] + [place(i) for i in range(2, 10)])
     original = courses_of((1, 2, 3), (1, 2, 3), (1, 7, 8))
 
-    result = diversify(req, original, overlap_max=0.0)
+    result = diversify(req, original, settings=settings(course_overlap_max=0.0))
 
     for c in result.courses:
         assert 1 in ids(c)
@@ -209,3 +214,96 @@ def test_themes_follow_course_order() -> None:
     assert [themes.for_course(i).key for i in range(3)] == ["popular", "relaxed", "hidden"]
     extra = themes.for_course(3)
     assert extra.title == "추천 코스 4"
+
+
+# ---------------------------------------------------------------------------
+# 한 코스만 검사 (코스 수·일차 구성과 상관없이 되돌리기가 동작)
+# ---------------------------------------------------------------------------
+
+
+def test_reverts_even_when_course_count_differs_from_rules() -> None:
+    # rules.courses = 3인데 코스가 2개뿐이면 응답 전체 검사는 "코스는 3개가 필요합니다."만 낸다.
+    # 바뀐 코스 하나만 검사해야 영업시간 위반이 생기는 교체를 되돌릴 수 있다.
+    candidates = [place(i) for i in range(1, 4)] + [place(i, "20:00", "22:00") for i in range(4, 8)]
+    req = one_day(candidates)
+    original = courses_of((1, 2, 3), (1, 2, 3))
+
+    result = diversify(req, original)
+
+    assert result.swaps == []
+    assert result.reverted
+    assert [ids(c) for c in result.courses] == [[1, 2, 3]] * 2
+
+
+def test_swaps_when_course_count_differs_and_no_violation() -> None:
+    req = one_day([place(i) for i in range(1, 10)])
+    result = diversify(req, courses_of((1, 2, 3), (1, 2, 3)))
+
+    assert result.swaps
+    assert result.max_after <= 0.5
+
+
+def test_course_with_wrong_day_numbers_is_not_swapped() -> None:
+    # dayNumber가 틀리면 validate가 그 뒤 규칙을 검사하지 않아 위반 비교가 안 되므로 바꾸지 않는다
+    req = one_day([place(i) for i in range(1, 10)])
+    original = response(
+        course(day(1, 1, 2, 3)),
+        course(day(2, 1, 2, 3)),
+        course(day(1, 7, 8, 9)),
+    ).courses
+
+    result = diversify(req, original)
+
+    assert result.swaps == []
+    assert ids(result.courses[1]) == [1, 2, 3]
+
+
+# ---------------------------------------------------------------------------
+# 교체 후보 고르기
+# ---------------------------------------------------------------------------
+
+
+def test_prefers_candidates_less_used_in_other_courses() -> None:
+    # 4·5·6은 가깝고 Spring 순서도 앞이지만 코스 3에서 쓰고 있다.
+    # 아무 코스에도 없는 20·21(멀고 순서도 뒤)을 먼저 고른다.
+    req = one_day([place(i) for i in range(1, 7)] + [place(20), place(21)])
+    original = courses_of((1, 2, 3), (1, 2, 3), (4, 5, 6))
+
+    result = diversify(req, original)
+
+    added = {s.added for s in result.swaps if s.course_number == 2}
+    assert added == {20, 21}
+
+
+def far(content_id: int) -> dict[str, Any]:
+    """출발지에서 약 11km 떨어진 후보."""
+    return {**place(content_id), "lat": 37.67 + content_id * 0.001}
+
+
+def test_relaxed_course_picks_nearby_candidates() -> None:
+    # 코스 2(이동이 짧은)는 Spring 순서가 앞인 먼 후보(10·11)보다
+    # 순서가 뒤인 가까운 후보(4·5)를 고른다
+    candidates = [place(1), place(2), place(3), far(10), far(11), place(4), place(5)]
+    req = one_day(candidates + [place(6), place(7), place(8)])
+    original = courses_of((1, 2, 3), (1, 2, 3), (6, 7, 8))
+
+    result = diversify(req, original)
+
+    added = {s.added for s in result.swaps if s.course_number == 2}
+    assert added == {4, 5}
+
+
+def test_rank_only_theme_picks_higher_ranked_far_candidates() -> None:
+    # 대조군: 같은 상황에서 가까움 가중치를 0으로 둔 성격이면 먼 앞순위 후보(10·11)를 고른다.
+    # 위 테스트의 결과가 가까움 점수 때문임을 확인한다.
+    themes = load_themes()
+    rank_only = themes.themes[0].model_copy(update={"proximity_weight": 0.0})
+    popular_only = themes.model_copy(update={"themes": [rank_only] * 3})
+    candidates = [place(1), place(2), place(3), far(10), far(11), place(4), place(5)]
+    req = one_day(candidates + [place(6), place(7), place(8)])
+    original = courses_of((1, 2, 3), (1, 2, 3), (6, 7, 8))
+
+    result = diversify(req, original, themes=popular_only)
+
+    added = {s.added for s in result.swaps if s.course_number == 2}
+    assert added == {10, 11}

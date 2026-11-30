@@ -174,8 +174,7 @@ def main() -> None:
         result = diversify(
             request,
             response.courses,
-            overlap_max=limit,
-            reason_max_chars=settings.reason_max_chars,
+            settings=settings,
         )
         elapsed.append((time.perf_counter() - started) * 1000)
         before.append(result.max_before)

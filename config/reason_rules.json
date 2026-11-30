@@ -1,22 +1,76 @@
 {
-  "_comment": "추천 이유·코스 제목·요약 검사 (PRD 3.5, TRD 5.6). 금지 표현은 정규식(Python re)이고, 하나라도 걸리면 그 문장만 기본 문장으로 바꾼다. 가격·할인·영업시간·주차·예약 여부·확인할 수 없는 수식어가 대상이다. '원'·'시까지'처럼 짧은 표현은 숫자 뒤일 때만 걸리게 해서 '공원'·'도시까지' 같은 정상 문장을 살린다. label은 결과·로그에 남기는 이름이다(원문은 남기지 않는다). 기본 문장의 {category}는 후보의 소분류 이름, {companion}은 companionLabels의 값이다.",
+  "_comment": "추천 이유·코스 제목·요약 검사 (PRD 3.5, TRD 5.6). 금지 표현은 정규식(Python re)이고, 하나라도 걸리면 그 문장만 기본 문장으로 바꾼다. 가격·할인·영업시간·휴무·주차·예약 여부·확인할 수 없는 수식어(최상급)가 대상이다. '원'·'시까지'처럼 짧은 표현은 숫자(아라비아 숫자, 또는 십·백·천·만·억 단위) 뒤일 때만 걸리게 해서 '공원'·'사원'·'종로 일원'·'도시까지' 같은 정상 문장을 살린다. '가장'은 '가장 가까운'만 허용한다(서버가 거리 순위를 주므로 근거가 있다). label은 결과·로그에 남기는 이름이다(원문은 남기지 않는다). 기본 문장의 {category}는 후보의 소분류 이름, {companion}은 companionLabels의 값이다. 기본 문장이 검사에 걸리면 defaultReasonNoCategory → fallbackReason 순으로 더 짧은 문장을 쓴다(제목·요약은 코스 성격의 문장 → fallbackTitle·fallbackSummary).",
   "forbidden": [
-    {"label": "무료", "pattern": "무료"},
-    {"label": "유료", "pattern": "유료"},
-    {"label": "할인", "pattern": "할인"},
-    {"label": "가격", "pattern": "가격|입장료|요금"},
-    {"label": "원", "pattern": "\\d[\\d,]*\\s*(만\\s*|천\\s*)?원"},
-    {"label": "주차", "pattern": "주차"},
-    {"label": "예약", "pattern": "예약"},
-    {"label": "영업시간", "pattern": "(영업|운영|개방|관람)\\s*시간"},
-    {"label": "시까지", "pattern": "(\\d|몇|한|두|세|네|섯|곱|덟|홉|열)\\s*시\\s*까지"},
-    {"label": "시부터", "pattern": "(\\d|몇|한|두|세|네|섯|곱|덟|홉|열)\\s*시\\s*부터"},
-    {"label": "시각", "pattern": "\\d{1,2}\\s*:\\s*\\d{2}"},
-    {"label": "최고의", "pattern": "최고의"},
-    {"label": "꼭 가야 할", "pattern": "꼭\\s*가야\\s*할"}
+    {
+      "label": "무료",
+      "pattern": "무료"
+    },
+    {
+      "label": "공짜",
+      "pattern": "공짜"
+    },
+    {
+      "label": "유료",
+      "pattern": "유료"
+    },
+    {
+      "label": "할인",
+      "pattern": "할인"
+    },
+    {
+      "label": "가격",
+      "pattern": "가격|입장료|요금"
+    },
+    {
+      "label": "원",
+      "pattern": "(\\d[\\d,]*|[십백천만억])\\s*(만\\s*|천\\s*)?원"
+    },
+    {
+      "label": "주차",
+      "pattern": "주차"
+    },
+    {
+      "label": "예약",
+      "pattern": "예약"
+    },
+    {
+      "label": "영업시간",
+      "pattern": "(영업|운영|개방|관람)\\s*시간"
+    },
+    {
+      "label": "휴무",
+      "pattern": "휴관|휴무|휴장|정기\\s*휴일"
+    },
+    {
+      "label": "시까지",
+      "pattern": "(\\d|몇|한|두|세|네|섯|곱|덟|홉|열)\\s*시\\s*까지"
+    },
+    {
+      "label": "시부터",
+      "pattern": "(\\d|몇|한|두|세|네|섯|곱|덟|홉|열)\\s*시\\s*부터"
+    },
+    {
+      "label": "시각",
+      "pattern": "\\d{1,2}\\s*:\\s*\\d{2}"
+    },
+    {
+      "label": "최고",
+      "pattern": "최고"
+    },
+    {
+      "label": "가장",
+      "pattern": "가장(?!\\s*가까)"
+    },
+    {
+      "label": "꼭 가야 할",
+      "pattern": "꼭\\s*가야\\s*할"
+    }
   ],
   "defaultReason": "{category} · {companion}에게 추천",
   "defaultReasonNoCategory": "{companion}에게 추천",
+  "fallbackReason": "추천 장소",
+  "fallbackTitle": "추천 코스",
+  "fallbackSummary": "추천 코스",
   "companionLabels": {
     "alone": "혼자 여행하는 분",
     "couple": "연인",

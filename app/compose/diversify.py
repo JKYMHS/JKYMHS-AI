@@ -20,7 +20,11 @@ Jaccard는 낮게 나온다. 사용자에게는 "작은 코스의 대부분이 �
 순위 점수는 Spring 후보 순서(점수 높은 순)로 1(맨 앞)–0(맨 뒤), 가까움 점수는 그 자리에 넣을 때
 같은 날 앞뒤 장소 사이에서 늘어나는 거리(우회 거리)로 계산한다.
 
-바꾼 뒤 `app.rules.validate`로 코스 j를 검사해 위반이 늘면 그 교체는 되돌리고 다음 후보를 본다.
+바꾼 뒤 `app.rules.validate`로 코스 j **하나만** 검사해(그 코스만 담은 응답, 코스 수 규칙 제외)
+위반이 늘면 그 교체는 되돌리고 다음 후보를 본다. 응답 전체를 검사하면 코스 수가 `rules.courses`와
+다를 때 `validate`가 코스 수 위반 하나만 내고 끝나 비교가 되지 않기 때문이다.
+일차 구성(`dayNumber` 1–N 하루씩)이 틀린 코스는 `validate`가 그 뒤 규칙을 검사하지 않아 교체가
+위반을 늘리는지 알 수 없으므로 바꾸지 않는다.
 꼭 포함 장소는 바꾸지 않는다. 바꿀 후보가 없으면 그대로 둔다.
 바꾼 장소의 머무는 시간은 원래 장소의 값을 쓰고, 추천 이유는 기본 문장(`reason_rules.json`)이다.
 """
@@ -34,6 +38,7 @@ from datetime import timedelta
 from app.compose.nearest import is_open_on
 from app.compose.reasons import ReasonRules, load_reason_rules
 from app.compose.themes import CourseTheme, CourseThemes, load_themes
+from app.config import Settings, get_settings
 from app.contract import AiCourseRequest, AiCourseResponse, Candidate, Course, Item
 from app.rules import validate
 
@@ -112,20 +117,21 @@ def diversify(
     request: AiCourseRequest,
     courses: Sequence[Course],
     *,
-    overlap_max: float = 0.5,
-    reason_max_chars: int = 40,
+    settings: Settings | None = None,
     themes: CourseThemes | None = None,
     reason_rules: ReasonRules | None = None,
 ) -> DiversifyResult:
-    """코스 사이 겹침이 `overlap_max`를 넘으면 뒤 코스의 겹친 장소를 바꾼 새 코스 목록을 돌려준다.
+    """코스 사이 겹침이 한도를 넘으면 뒤 코스의 겹친 장소를 바꾼 새 코스 목록을 돌려준다.
 
-    입력 코스는 바꾸지 않는다.
+    한도는 `settings`(없으면 `get_settings()`)의 `COURSE_OVERLAP_MAX`, 새 장소의 추천 이유 길이
+    한도는 `REASON_MAX_CHARS`다. 입력 코스는 바꾸지 않는다.
     """
+    settings = settings or get_settings()
     return _Diversifier(
         request,
         courses,
-        overlap_max=overlap_max,
-        reason_max_chars=reason_max_chars,
+        overlap_max=settings.course_overlap_max,
+        reason_max_chars=settings.reason_max_chars,
         themes=themes or load_themes(),
         reason_rules=reason_rules or load_reason_rules(),
     ).run()
@@ -160,6 +166,11 @@ class _Diversifier:
         self.required = {cid for cid, c in by_id.items() if c.required}
         last = max(len(by_id) - 1, 1)
         self.rank = {cid: 1 - index / last for index, cid in enumerate(by_id)}
+
+        # 코스 하나만 검사하기 위한 요청 (코스 수 규칙 1을 빼려고 `rules.courses`만 1로 바꾼다)
+        self._single = request.model_copy(
+            update={"rules": request.rules.model_copy(update={"courses": 1})}
+        )
 
         self.swaps: list[Swap] = []
         self.reverted: list[Swap] = []
@@ -196,6 +207,8 @@ class _Diversifier:
     def _replace(self, i: int, j: int, d: int, k: int) -> bool:
         """코스 j의 d번째 날 k번째 장소를 바꾼다. 바꿨으면 `True`."""
         course = self.courses[j]
+        if not self._days_ok(course):
+            return False
         day = course.days[d]
         old = day.items[k]
         day_date = self.request.conditions.start_date + timedelta(days=day.day_number - 1)
@@ -218,7 +231,7 @@ class _Diversifier:
 
         others = [n for n in range(j) if n != i]
         overlap_before = {n: self._overlap(n, course) for n in others}
-        baseline = self._violations(j, course)
+        baseline = self._violations(course)
         tries = 0
         for candidate in pool:
             trial = self._with_item(course, d, k, candidate)
@@ -227,7 +240,7 @@ class _Diversifier:
             ):
                 continue
             swap = Swap(j + 1, day.day_number, old.content_id, candidate.content_id, i + 1)
-            if self._violations(j, trial) > baseline:
+            if self._violations(trial) > baseline:
                 self.reverted.append(swap)
                 tries += 1
                 if tries >= _MAX_TRIES_PER_PLACE:
@@ -241,21 +254,22 @@ class _Diversifier:
     def _with_item(self, course: Course, d: int, k: int, candidate: Candidate) -> Course:
         trial = course.model_copy(deep=True)
         old = trial.days[d].items[k]
-        reason = self.reason_rules.default_reason_for(candidate, self.request.conditions.companion)
+        reason = self.reason_rules.default_reason_for(
+            candidate, self.request.conditions.companion, self.reason_max_chars
+        )
         trial.days[d].items[k] = Item(
-            content_id=candidate.content_id,
-            stay_minutes=old.stay_minutes,
-            reason=reason[: self.reason_max_chars],
+            content_id=candidate.content_id, stay_minutes=old.stay_minutes, reason=reason
         )
         return trial
 
-    def _violations(self, j: int, course: Course) -> int:
-        """코스 j를 `course`로 바꿨을 때 코스 j의 Spring 검증 위반 수."""
-        courses = list(self.courses)
-        courses[j] = course
-        prefix = f"코스 {j + 1}: "
-        violations = validate(self.request, AiCourseResponse(courses=courses))
-        return sum(1 for v in violations if v.startswith(prefix))
+    def _days_ok(self, course: Course) -> bool:
+        """`dayNumber`가 1–N 하루씩 있는지 (Spring 규칙 2)."""
+        days = self.request.conditions.days()
+        return sorted(day.day_number for day in course.days) == list(range(1, days + 1))
+
+    def _violations(self, course: Course) -> int:
+        """`course` 하나의 Spring 검증 위반 수 (코스 수 규칙 제외)."""
+        return len(validate(self._single, AiCourseResponse(courses=[course])))
 
     def _point(self, content_id: int) -> tuple[float, float] | None:
         c = self.by_id.get(content_id)
