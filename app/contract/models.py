@@ -13,9 +13,16 @@
 
 import re
 from datetime import date, time
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    model_validator,
+)
 from pydantic.alias_generators import to_camel
 
 _HHMM = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
@@ -62,6 +69,9 @@ TimeOfDay = Literal["early", "morning", "afternoon"]  # user/entity/TimeOfDay
 Io = Literal["INDOOR", "OUTDOOR", "MIXED"]  # content/entity/IoType
 # RecommendationWorker.toAiCandidate: DayOfWeek.name().substring(0, 3)
 RestDay = Literal["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+
+MAX_TRIP_DAYS = 4
+"""여행 기간 상한: 3박 4일 (PRD 1.1)."""
 
 
 class _ContractModel(BaseModel):
@@ -111,6 +121,15 @@ class Conditions(_RequestModel):
         """여행 일수 (`endDate - startDate + 1`)."""
         return (self.end_date - self.start_date).days + 1
 
+    @model_validator(mode="after")
+    def _check_trip_length(self) -> Self:
+        days = self.days()
+        if days < 1:
+            raise ValueError("endDate는 startDate와 같거나 뒤여야 합니다")
+        if days > MAX_TRIP_DAYS:
+            raise ValueError(f"여행 기간은 {MAX_TRIP_DAYS}일 이하여야 합니다 ({days}일)")
+        return self
+
 
 class TopCategory(_RequestModel):
     lcls2: str
@@ -155,7 +174,8 @@ class PlacesPerDay(_RequestModel):
 
 
 class Rules(_RequestModel):
-    courses: int
+    courses: int = Field(ge=1, le=5)
+    """만들 코스 수. Spring은 지금 3을 보낸다."""
     places_per_day: PlacesPerDay
     lunch: str
     """식사 시간대 `"HH:mm-HH:mm"` (예: `"11:30-13:30"`)."""

@@ -406,3 +406,51 @@ def test_validation_error_message_does_not_include_origin() -> None:
     message = str(info.value)
     for number in ORIGIN_NUMBERS:
         assert number not in message
+
+
+# --- 기간·코스 수 -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("end", "days"), [("2026-12-20", 1), ("2026-12-21", 2), ("2026-12-23", 4)])
+def test_trip_of_1_to_4_days_is_accepted(end: str, days: int) -> None:
+    data = _request()
+    data["conditions"]["endDate"] = end
+
+    model = AiCourseRequest.model_validate(data)
+
+    assert model.conditions.days() == days
+
+
+@pytest.mark.parametrize("end", ["2026-12-19", "2026-11-20"])
+def test_end_date_before_start_date_is_rejected(end: str) -> None:
+    data = _request()
+    data["conditions"]["endDate"] = end
+
+    with pytest.raises(ValidationError):
+        AiCourseRequest.model_validate(data)
+
+
+@pytest.mark.parametrize("end", ["2026-12-24", "2027-01-20"])
+def test_trip_longer_than_4_days_is_rejected(end: str) -> None:
+    data = _request()
+    data["conditions"]["endDate"] = end
+
+    with pytest.raises(ValidationError):
+        AiCourseRequest.model_validate(data)
+
+
+@pytest.mark.parametrize("courses", [1, 3, 5])
+def test_courses_1_to_5_is_accepted(courses: int) -> None:
+    data = _request()
+    data["rules"]["courses"] = courses
+
+    assert AiCourseRequest.model_validate(data).rules.courses == courses
+
+
+@pytest.mark.parametrize("courses", [0, -1, 6])
+def test_courses_out_of_range_is_rejected(courses: int) -> None:
+    data = _request()
+    data["rules"]["courses"] = courses
+
+    with pytest.raises(ValidationError):
+        AiCourseRequest.model_validate(data)
