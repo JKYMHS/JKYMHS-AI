@@ -12,7 +12,7 @@
 | `prompt/{요약}` | 프롬프트 변경 | `prompt/compose-reason-rules` |
 | `docs/{요약}` | 문서 | `docs/trd-idempotency` |
 | `test/{요약}` | 테스트·평가셋만 추가·수정 | `test/validator-rule-10` |
-| `refactor/{요약}` | 동작이 바뀌지 않는 구조 개선 | `refactor/gemini-client` |
+| `refactor/{요약}` | 동작이 바뀌지 않는 구조 개선 | `refactor/llm-client` |
 | `chore/{요약}` | 설정·의존성·빌드·CI | `chore/setup-fastapi` |
 
 - `{작업ID}`는 [`docs/TASKS.md`](docs/TASKS.md)의 ID(`T2-2` 등)입니다. `feat` 외의 브랜치도 해당하는 작업이 있으면 요약 앞에 붙입니다(예: `perf/T3-3-compose-input`).

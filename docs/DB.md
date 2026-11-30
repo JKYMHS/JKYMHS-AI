@@ -150,13 +150,13 @@ CREATE TABLE ai_call_logs (
   course_theme     VARCHAR(20)  NULL,                    -- popular·relaxed·hidden (COMPOSE만)
   model            VARCHAR(60)  NOT NULL,
   prompt_version   VARCHAR(20)  NOT NULL,
-  thinking_budget  INT          NULL,
+  effort           VARCHAR(10)  NULL,                    -- low·medium·high 등
   is_batch         BOOLEAN      NOT NULL DEFAULT FALSE,
   prompt_tokens    INT          NULL,
   output_tokens    INT          NULL,
-  thoughts_tokens  INT          NULL,
-  cached_tokens    INT          NULL,
-  finish_reason    VARCHAR(30)  NULL,
+  cache_creation_tokens INT     NULL,
+  cache_read_tokens INT         NULL,
+  stop_reason      VARCHAR(30)  NULL,                    -- end_turn·max_tokens·refusal 등
   latency_ms       INT          NOT NULL,
   outcome          ENUM('OK','REPAIRED','INVALID','TIMEOUT','RATE_LIMITED','ERROR') NOT NULL,
   violations_json  JSON         NULL,                    -- 추천 이유 대체 수 등
@@ -177,8 +177,8 @@ CREATE TABLE ai_call_daily_stats (
   errors           INT          NOT NULL,
   prompt_tokens    BIGINT       NOT NULL,
   output_tokens    BIGINT       NOT NULL,
-  thoughts_tokens  BIGINT       NOT NULL,
-  cached_tokens    BIGINT       NOT NULL,
+  cache_creation_tokens BIGINT  NOT NULL DEFAULT 0,
+  cache_read_tokens BIGINT      NOT NULL,
   cost_usd         DECIMAL(10,4) NOT NULL,
   latency_p50_ms   INT          NOT NULL,
   latency_p95_ms   INT          NOT NULL,
