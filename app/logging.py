@@ -94,6 +94,7 @@ def configure_logging(level: str = "INFO") -> None:
 
 
 access_logger = logging.getLogger("app.access")
+error_logger = logging.getLogger("app.error")
 
 
 class RequestLoggingMiddleware:
@@ -119,6 +120,13 @@ class RequestLoggingMiddleware:
 
         try:
             await self.app(scope, receive, send_wrapper)
+        except Exception:
+            # 컨텍스트가 살아 있을 때 traceback을 남긴다. 바깥(uvicorn)에서 남기는 로그에는
+            # request_id가 없다.
+            error_logger.exception(
+                "unhandled error", extra={"method": scope["method"], "path": scope["path"]}
+            )
+            raise
         finally:
             access_logger.info(
                 "request",

@@ -13,6 +13,8 @@ uv run uvicorn app.main:app --reload --port 8000
 # http://localhost:8000/docs
 ```
 
+API 문서(`/docs`, `/redoc`, `/openapi.json`)는 `DOCS_ENABLED=true`일 때만 열립니다(기본값 `false`).
+
 ## 검사와 테스트
 
 ```sh
@@ -26,7 +28,7 @@ uv run pytest
 
 ```sh
 docker build -t jkymhs-ai .
-docker run --rm -p 8000:8000 --env-file .env jkymhs-ai
+docker run --rm -p 127.0.0.1:8000:8000 --env-file .env jkymhs-ai
 ```
 
 워커 수는 `UVICORN_WORKERS`(기본 2)로 정합니다.

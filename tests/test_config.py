@@ -78,3 +78,17 @@ def test_rejects_invalid_value(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COURSE_OVERLAP_MAX", "1.5")
     with pytest.raises(ValueError, match="course_overlap_max"):
         Settings(_env_file=None)
+
+
+def test_rejects_unknown_log_level(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOG_LEVEL", "VERBOSE")
+    with pytest.raises(ValueError, match="log_level"):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("timeout", ["18", "20"])
+def test_call_timeout_must_be_below_deadline(monkeypatch: pytest.MonkeyPatch, timeout: str) -> None:
+    monkeypatch.setenv("COMPOSE_DEADLINE_SEC", "18")
+    monkeypatch.setenv("COMPOSE_CALL_TIMEOUT_SEC", timeout)
+    with pytest.raises(ValueError, match="compose_call_timeout_sec"):
+        Settings(_env_file=None)

@@ -5,8 +5,9 @@
 """
 
 from functools import lru_cache
+from typing import Literal, Self
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -39,7 +40,9 @@ class Settings(BaseSettings):
     # 운영 (TRD 10, 11)
     uvicorn_workers: int = Field(default=2, gt=0)
     gemini_monthly_budget_usd: float | None = Field(default=None, ge=0)  # 팀 결정
-    log_level: str = "INFO"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    # API 문서(/docs, /redoc, /openapi.json). 운영에서는 끈다.
+    docs_enabled: bool = False
 
     # DB (DB.md): AI 전용 계정. `ai` 스키마에 쓰고, 배치만 `jkymhs`를 읽는다.
     ai_db_host: str = "localhost"
@@ -48,6 +51,12 @@ class Settings(BaseSettings):
     ai_db_password: SecretStr = SecretStr("")
     ai_db_name: str = "ai"
     jkymhs_db_name: str = "jkymhs"
+
+    @model_validator(mode="after")
+    def _check_timeouts(self) -> Self:
+        if self.compose_call_timeout_sec >= self.compose_deadline_sec:
+            raise ValueError("compose_call_timeout_sec must be less than compose_deadline_sec")
+        return self
 
 
 @lru_cache

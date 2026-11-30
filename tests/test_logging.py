@@ -94,3 +94,31 @@ async def test_request_id_does_not_leak_between_requests(
     assert resp.json() == {"request_id": None}
     access = _records(caplog, "app.access")
     assert [a["request_id"] for a in access] == [1, None]
+
+
+async def test_unhandled_error_logged_with_request_id(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    app: FastAPI = create_app(Settings(_env_file=None))
+
+    @app.post("/boom")
+    async def boom(body: dict[str, object]) -> dict[str, object]:
+        bind_request_id(body["requestId"])  # type: ignore[arg-type]
+        raise RuntimeError("boom")
+
+    caplog.set_level(logging.INFO)
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://t") as client:
+        resp = await client.post("/boom", json={"requestId": 555})
+
+    assert resp.status_code == 500
+
+    [error] = _records(caplog, "app.error")
+    assert error["level"] == "ERROR"
+    assert error["request_id"] == 555
+    assert error["path"] == "/boom"
+    assert "RuntimeError: boom" in str(error["exc_info"])
+
+    [access] = _records(caplog, "app.access")
+    assert access["request_id"] == 555
+    assert access["status"] == 500
