@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     # 자체 점검·보정(TRD 5.4)에서 체류 시간을 줄일 때의 하한(분).
     # Spring은 30–300분 밖의 체류 시간을 90분으로 바꾸므로 30 아래로는 내리지 않는다.
     repair_min_stay_min: int = Field(default=30, ge=30, le=300)
+    # 자체 점검·보정의 코스 하나당 시간 상한(ms). 넘기면 그때까지 가장 좋은 결과를 쓴다.
+    # TRD 5.7: 자체 점검·보정·겹침·이유 전체 예산은 목표 0.1초, 상한 0.5초.
+    repair_budget_ms: float = Field(default=150, gt=0)
 
     # 운영 (TRD 10, 11)
     uvicorn_workers: int = Field(default=2, gt=0)

@@ -10,8 +10,10 @@ import json
 from datetime import date, time
 from pathlib import Path
 
-from app.contract import AiCourseRequest, AiCourseResponse
-from app.rules import validate
+import pytest
+
+from app.contract import AiCourseRequest, AiCourseResponse, Course
+from app.rules import CourseChecker, check_course, validate
 from tests.rules.helpers import (
     MONDAY,
     course,
@@ -369,3 +371,27 @@ def test_contract_fixture_request() -> None:
     # 예시 코스를 3번 쓰면 3일차가 빠진다
     res3 = AiCourseResponse.model_validate({"courses": data["courses"] * 3})
     assert validate(req, res3) == each_course("날짜 3일이 모두 있어야 합니다.")
+
+
+# --- CourseChecker ------------------------------------------------------------
+
+
+def test_course_checker_matches_check_course_and_reuses_days() -> None:
+    req = request(
+        [place(1, "10:00", "11:00"), place(2), place(3, rest_days=["TUE"])],
+        min_per_day=1,
+        max_per_day=2,
+        days=2,
+    )
+    checker = CourseChecker(req)
+    for days in ((day(1, 1, 2), day(2, 3)), (day(1, 1, 2), day(2, 3, 3)), (day(2, 3), day(1, 1))):
+        one = Course.model_validate(course(*days))
+        expected = check_course(req, one, 2)
+        assert checker.check(one, 2).violations == expected
+        assert checker.check(one, 2).violations == expected  # 기억해 둔 하루 결과로 다시
+
+
+def test_course_checker_check_days_needs_every_day() -> None:
+    checker = CourseChecker(request([place(1)], min_per_day=1, max_per_day=2, days=2))
+    with pytest.raises(ValueError, match="2 entries"):
+        checker.check_days([[]], 1)

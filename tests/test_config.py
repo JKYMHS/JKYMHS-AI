@@ -102,3 +102,12 @@ def test_repair_min_stay(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("REPAIR_MIN_STAY_MIN", "20")
     with pytest.raises(ValueError, match="repair_min_stay_min"):
         Settings(_env_file=None)
+
+
+def test_repair_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("REPAIR_BUDGET_MS", raising=False)
+    assert Settings(_env_file=None).repair_budget_ms == 150
+
+    monkeypatch.setenv("REPAIR_BUDGET_MS", "0")
+    with pytest.raises(ValueError, match="repair_budget_ms"):
+        Settings(_env_file=None)

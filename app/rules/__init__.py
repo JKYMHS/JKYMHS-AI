@@ -4,6 +4,8 @@
 """
 
 from app.rules.course_rules import (
+    CourseCheck,
+    CourseChecker,
     DayTimeline,
     MealSlot,
     MealType,
@@ -16,6 +18,8 @@ from app.rules.course_rules import (
 )
 
 __all__ = [
+    "CourseCheck",
+    "CourseChecker",
     "DayTimeline",
     "MealSlot",
     "MealType",

@@ -5,6 +5,7 @@
 이웃한 장소 사이는 걸어서 2분이다.
 """
 
+import math
 import random
 from datetime import time, timedelta
 from typing import Any
@@ -14,8 +15,8 @@ import pytest
 from app.compose import repair as repair_module
 from app.compose.repair import RepairKind, RepairResult, repair
 from app.contract import AiCourseRequest, AiCourseResponse, Course
-from app.rules import ViolationKind, check_course, validate
-from scripts.measure_repair import random_case
+from app.rules import CourseChecker, ViolationKind, check_course, validate
+from tests.compose.cases import random_case
 from tests.rules.helpers import MONDAY, course, day, festival, place, request
 
 
@@ -220,6 +221,33 @@ def test_stay_is_not_shortened_below_minimum() -> None:
     assert result.course.days[0].items[0].stay_minutes == 90
 
 
+def test_shortening_never_lengthens_stay_below_minimum() -> None:
+    """하한(60분)보다 이미 짧은 체류(40분)는 함께 줄일 때도 늘리지 않는다."""
+    req = request([place(1), place(2), place(3)], min_per_day=1, max_per_day=3)
+    original = _course(_items((1, 40), (2, 120), (3, 90)))
+    repairer = repair_module._Repairer(
+        req,
+        CourseChecker(req),
+        original,
+        1,
+        deadline=math.inf,
+        min_stay=60,
+        reason_max_chars=40,
+        texts=repair_module.load_texts(),
+    )
+    before = [item.stay_minutes for item in original.days[0].items]
+
+    options = list(repairer._shortenings(repairer.current.state, 0, 2))
+
+    assert options
+    for state in options:
+        stays = [item.stay_minutes for item in state[0]]
+        assert stays != before
+        assert all(new <= old for new, old in zip(stays, before, strict=True))  # type: ignore[operator]
+        assert stays[0] == 40
+        assert all(stay >= 60 for stay in stays[1:])  # type: ignore[operator]
+
+
 def test_reorders_places_when_too_early() -> None:
     # 1은 13시에 연다. 2(180분)를 먼저 가면 13:06에 도착한다.
     req = request([place(1, "13:00", "18:00"), place(2)], min_per_day=2, max_per_day=2)
@@ -333,6 +361,30 @@ def test_returns_original_course_when_repair_fails(monkeypatch: pytest.MonkeyPat
     assert result.violations_after == result.violations_before
 
 
+# --- 시간 상한 -----------------------------------------------------------------
+
+
+def test_stops_at_time_budget_and_returns_best_so_far() -> None:
+    req = request([place(1), place(2), place(3)], min_per_day=2, max_per_day=3)
+    original = _course(day(1, 1, 1, 99, 2))
+
+    result = repair(req, original, 0, budget_ms=0)
+
+    assert result.timed_out
+    assert result.applied == []
+    assert result.violations_after == result.violations_before
+    assert _ids(result) == [[1, 1, 99, 2]]
+
+
+def test_not_timed_out_within_budget() -> None:
+    req = request([place(1), place(2), place(3)], min_per_day=2, max_per_day=3)
+
+    result = repair(req, _course(day(1, 1, 1, 99, 2)), 0, budget_ms=10_000)
+
+    assert not result.timed_out
+    assert result.violations_after == []
+
+
 # --- 무작위 코스 ----------------------------------------------------------------
 
 
@@ -345,9 +397,13 @@ def _random_cases(count: int) -> list[tuple[AiCourseRequest, list[Course]]]:
 def test_random_courses(req: AiCourseRequest, courses: list[Course]) -> None:
     """위반 수가 늘지 않고, 꼭 포함 장소를 지키고, 결과가 다시 검사한 것과 같다."""
     required = {c.content_id for c in req.candidates if c.required}
+    checker = CourseChecker(req)  # 코스 사이에 하루 검사 기억을 함께 쓴다
     repaired: list[Course] = []
     for index, original in enumerate(courses):
-        result = repair(req, original, index)
+        assert checker.check(original, index + 1).violations == check_course(
+            req, original, index + 1
+        )
+        result = repair(req, original, index, budget_ms=10_000)
         repaired.append(result.course)
 
         shape_broken = any(
@@ -360,6 +416,7 @@ def test_random_courses(req: AiCourseRequest, courses: list[Course]) -> None:
         after_ids = {i.content_id for d in result.course.days for i in d.items}
         assert required & before_ids <= after_ids
         assert check_course(req, result.course, index + 1) == result.violations_after
+        assert checker.check(result.course, index + 1).violations == result.violations_after
         # 계약 모양 그대로 JSON 왕복된다
         assert Course.model_validate_json(result.course.model_dump_json()) == result.course
 

@@ -19,6 +19,9 @@
   맞추면 숨어 있던 위반이 드러나 수가 늘 수 있다.)
 - 꼭 포함 장소는 제거하지 않는다 (같은 코스에 두 번 들어간 것의 뒤쪽만 지운다).
 - 못 고친 위반은 남긴 채 돌려준다. Spring이 그 목록으로 재요청한다. 예외를 던지지 않는다.
+- 시간 상한(`budget_ms`, 설정 `REPAIR_BUDGET_MS`)을 넘기면 그때까지 가장 좋은 코스를 돌려준다.
+  TRD 5.7의 자체 점검·보정·겹침·이유 전체 예산(목표 0.1초, 상한 0.5초) 안에 들기 위해서다.
+  검사는 `CourseChecker`로 한다. 검사 문맥을 한 번만 만들고, 바뀐 날만 다시 계산한다.
 
 출발지 좌표는 거리 계산에만 쓰고 로그·결과에 넣지 않는다 (TRD 8).
 """
@@ -27,6 +30,7 @@ import itertools
 import json
 import logging
 import math
+import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -40,7 +44,7 @@ from pydantic.alias_generators import to_camel
 from app.compose.nearest import is_open_on
 from app.config import get_settings
 from app.contract import AiCourseRequest, Candidate, Course, Day, Item
-from app.rules import Violation, ViolationKind, check_course, course_timeline
+from app.rules import CourseChecker, Violation, ViolationKind, check_course
 
 __all__ = ["RepairKind", "RepairResult", "RepairTexts", "load_texts", "repair"]
 
@@ -49,12 +53,13 @@ logger = logging.getLogger(__name__)
 TEXTS_PATH = Path(__file__).resolve().parents[2] / "config" / "repair.json"
 
 _MAX_ROUNDS = 3
-_STAY_STEP_MINUTES = 10
+_SHORTEN_DELTAS = (10, 20, 30, 40, 60, 90, 120, 180, 240)
+"""체류 시간을 줄여 볼 폭(분)."""
 _SIMILAR_LIMIT = 6
 """교체·추가할 때 검사해 볼 후보 수 (가까운 순)."""
 _FILL_LIMIT = 6
-_PERMUTE_MAX_PLACES = 5
-"""하루 장소가 이보다 많으면 모든 순서 대신 한 장소를 옮기는 경우만 본다."""
+_PERMUTE_MAX_PLACES = 4
+"""하루 장소가 이보다 많으면 모든 순서 대신 한 장소 옮기기·이웃 맞바꾸기만 본다."""
 
 # Spring `CourseValidator.stayOf`: 비었거나 30–300분 밖이면 90분
 _SPRING_MIN_STAY = 30
@@ -109,6 +114,8 @@ class RepairResult:
     """보정 후에도 남은 위반. 비어 있으면 Spring 검증을 통과한다."""
     applied: list[RepairKind] = field(default_factory=list)
     """적용한 보정 종류 (처음 적용한 순서, 중복 없음)."""
+    timed_out: bool = False
+    """시간 상한에 걸려 보정을 도중에 멈췄는지."""
 
 
 class RepairTexts(BaseModel):
@@ -132,6 +139,7 @@ def repair(
     course: Course,
     course_index: int,
     *,
+    budget_ms: float | None = None,
     min_stay_minutes: int | None = None,
     reason_max_chars: int | None = None,
     texts: RepairTexts | None = None,
@@ -139,14 +147,19 @@ def repair(
     """코스 하나를 검사하고 고친다. `course_index`는 응답에서의 순서(0부터)다.
 
     위반 문장의 "코스 N: "은 `course_index + 1`이다. 설정값을 넘기지 않으면 `Settings`의
-    `repair_min_stay_min`·`reason_max_chars`를 쓴다.
+    `repair_budget_ms`·`repair_min_stay_min`·`reason_max_chars`를 쓴다.
+    `budget_ms`를 넘기면 그때까지 가장 좋은 결과를 돌려준다 (`timed_out=True`).
     """
+    started = time.perf_counter()
     number = course_index + 1
-    before = check_course(request, course, number)
+    checker = CourseChecker(request)
+    before = checker.check(course, number).violations
     if not before:
         return RepairResult(course, [], [])
-    if min_stay_minutes is None or reason_max_chars is None:
+    if budget_ms is None or min_stay_minutes is None or reason_max_chars is None:
         settings = get_settings()
+        if budget_ms is None:
+            budget_ms = settings.repair_budget_ms
         if min_stay_minutes is None:
             min_stay_minutes = settings.repair_min_stay_min
         if reason_max_chars is None:
@@ -154,8 +167,10 @@ def repair(
     try:
         repairer = _Repairer(
             request,
+            checker,
             course,
             number,
+            deadline=started + budget_ms / 1000,
             min_stay=max(min_stay_minutes, _SPRING_MIN_STAY),
             reason_max_chars=reason_max_chars,
             texts=load_texts() if texts is None else texts,
@@ -168,8 +183,8 @@ def repair(
         return RepairResult(course, before, before)
     after = check_course(request, repaired, number)
     if len(after) > len(before) and not _has_shape_violation(before):
-        return RepairResult(course, before, before)
-    return RepairResult(repaired, before, after, list(repairer.applied))
+        return RepairResult(course, before, before, timed_out=repairer.timed_out)
+    return RepairResult(repaired, before, after, list(repairer.applied), repairer.timed_out)
 
 
 # ---------------------------------------------------------------------------
@@ -231,6 +246,8 @@ class _Eval:
     violations: list[Violation]
     gap: int
     """하루 장소 수가 범위에서 벗어난 정도의 합."""
+    travel: int
+    """이동 시간 합(분, Spring 이동 추정)."""
 
     @property
     def count(self) -> int:
@@ -244,15 +261,20 @@ class _Repairer:
     def __init__(
         self,
         request: AiCourseRequest,
+        checker: CourseChecker,
         course: Course,
         number: int,
         *,
+        deadline: float,
         min_stay: int,
         reason_max_chars: int,
         texts: RepairTexts,
     ) -> None:
         self.request = request
+        self.checker = checker
         self.number = number
+        self.deadline = deadline
+        self.timed_out = False
         self.title = course.title
         self.summary = course.summary
         self.min_stay = min_stay
@@ -285,27 +307,18 @@ class _Repairer:
 
     # --- 평가 -----------------------------------------------------------------
 
-    def _course(self, state: _State) -> Course:
-        # 검사용. 이미 검증된 Item을 다시 검증하지 않는다.
-        return Course.model_construct(
-            title=self.title,
-            summary=self.summary,
-            days=[
-                Day.model_construct(day_number=d + 1, items=list(items))
-                for d, items in enumerate(state)
-            ],
-        )
-
     def _evaluate(self, state: _State) -> _Eval:
         gap = sum(
             max(0, self.min_per_day - len(items)) + max(0, len(items) - self.max_per_day)
             for items in state
         )
-        return _Eval(state, check_course(self.request, self._course(state), self.number), gap)
+        result = self.checker.check_days(state, self.number)
+        return _Eval(state, result.violations, gap, result.move_minutes)
 
-    def _travel(self, state: _State) -> int:
-        """이동 시간 합(분). Spring 이동 추정과 같은 값 (`course_timeline`)."""
-        return sum(sum(t.move_minutes) for t in course_timeline(self.request, self._course(state)))
+    def _out_of_time(self) -> bool:
+        if not self.timed_out and time.perf_counter() >= self.deadline:
+            self.timed_out = True
+        return self.timed_out
 
     def _acceptable(self, new: _Eval, target: _Target | None) -> bool:
         cur = self.current
@@ -323,10 +336,12 @@ class _Repairer:
         best: _Eval | None = None
         best_key: tuple[int, ...] | None = None
         for state in options:
+            if self._out_of_time():
+                break
             new = self._evaluate(state)
             if not self._acceptable(new, target):
                 continue
-            key = (new.count, new.gap, self._travel(state), *(tiebreak(state) if tiebreak else ()))
+            key = (new.count, new.gap, new.travel, *(tiebreak(state) if tiebreak else ()))
             if best_key is None or key < best_key:
                 best, best_key = new, key
         return best
@@ -363,7 +378,7 @@ class _Repairer:
         for _ in range(_MAX_ROUNDS):
             start = self.current.state
             for stage in stages:
-                if not self.current.violations:
+                if not self.current.violations or self._out_of_time():
                     return
                 self._guarded(stage)
             if self.current.state == start:
@@ -603,7 +618,10 @@ class _Repairer:
             self._try(self._replacements(state, d, i), target, RepairKind.REPLACE_HOURS)
 
     def _shortenings(self, state: _State, d: int, last: int) -> Iterator[_State]:
-        """`d`일차 0..`last`번째 장소의 체류 시간을 줄인 경우들 (하나씩, 함께)."""
+        """`d`일차 0..`last`번째 장소의 체류 시간을 줄인 경우들 (하나씩, 함께).
+
+        하한(`min_stay`)보다 이미 짧은 체류는 그대로 둔다 (늘리지 않는다).
+        """
         items = state[d]
         stays = [_effective_stay(item) for item in items]
         for j in range(last + 1):
@@ -611,21 +629,28 @@ class _Repairer:
                 yield _replaced(state, d, j, items[j].model_copy(update={"stay_minutes": stay}))
         if last == 0:
             return
-        longest = max(stays[: last + 1])
-        for delta in range(_STAY_STEP_MINUTES, longest - self.min_stay + 1, _STAY_STEP_MINUTES):
-            changed = [
-                item.model_copy(update={"stay_minutes": max(self.min_stay, stays[j] - delta)})
-                if j <= last
-                else item
-                for j, item in enumerate(items)
+        previous = stays
+        for delta in _SHORTEN_DELTAS:
+            new_stays = [
+                min(stay, max(self.min_stay, stay - delta)) if j <= last else stay
+                for j, stay in enumerate(stays)
             ]
-            yield _with_day(state, d, changed)
+            if new_stays == previous:
+                continue
+            previous = new_stays
+            yield _with_day(
+                state,
+                d,
+                (
+                    item if new == old else item.model_copy(update={"stay_minutes": new})
+                    for item, old, new in zip(items, stays, new_stays, strict=True)
+                ),
+            )
 
     def _shorter(self, stay: int) -> list[int]:
-        values = list(range(stay - _STAY_STEP_MINUTES, self.min_stay, -_STAY_STEP_MINUTES))
-        if stay > self.min_stay:
-            values.append(self.min_stay)
-        return values
+        """`stay`보다 짧고 하한 이상인 체류 시간들 (긴 것부터)."""
+        values = {max(self.min_stay, stay - delta) for delta in _SHORTEN_DELTAS}
+        return sorted((v for v in values if v < stay), reverse=True)
 
     def _less_shortening(self, d: int) -> Callable[[_State], tuple[int, ...]]:
         """체류 시간을 덜 줄인 쪽을 고른다."""
@@ -642,10 +667,16 @@ class _Repairer:
                 if list(order) != sorted(order):
                     yield _with_day(state, d, (items[k] for k in order))
             return
+        # 장소가 많으면: 위반한 장소를 다른 자리로 옮기기, 이웃한 두 장소 맞바꾸기
         without = items[:i] + items[i + 1 :]
         for j in range(len(items)):
             if j != i:
                 yield _with_day(state, d, (*without[:j], items[i], *without[j:]))
+        for j in range(len(items) - 1):
+            if i not in (j, j + 1):
+                swapped = list(items)
+                swapped[j], swapped[j + 1] = swapped[j + 1], swapped[j]
+                yield _with_day(state, d, swapped)
 
     # --- 3·5. 비슷한 후보로 교체 ---------------------------------------------------
 
