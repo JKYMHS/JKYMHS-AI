@@ -48,7 +48,8 @@ async def test_missing_header_is_401() -> None:
 )
 async def test_wrong_header_is_401(header: str | bytes) -> None:
     async with client_for(app_with_protected_route(KEY)) as client:
-        resp = await client.post("/protected", headers={"Authorization": header})
+        raw = header if isinstance(header, bytes) else header.encode()
+        resp = await client.post("/protected", headers=[(b"Authorization", raw)])
     assert resp.status_code == 401
     assert_unauthorized(resp.json(), dict(resp.headers))
     assert KEY not in resp.text
