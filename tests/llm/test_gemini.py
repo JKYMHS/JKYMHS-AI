@@ -4,6 +4,7 @@ import asyncio
 import logging
 from typing import Any
 
+import httpx2
 import pytest
 from google.genai import errors, types
 
@@ -198,14 +199,18 @@ async def test_timeout() -> None:
     assert recorder.entries[0].outcome is CallOutcome.TIMEOUT
 
 
-async def test_httpx_timeout_is_timeout() -> None:
-    import httpx
-
-    client, _ = _client(FakeGenerate(httpx.ReadTimeout("slow")))
+@pytest.mark.parametrize(
+    "exc",
+    [httpx2.ReadTimeout("slow"), httpx2.ConnectTimeout("slow"), httpx2.PoolTimeout("busy")],
+    ids=["read", "connect", "pool"],
+)
+async def test_httpx2_timeout_is_timeout(exc: BaseException) -> None:
+    client, _ = _client(FakeGenerate(exc))
 
     result = await _call(client)
 
     assert result.outcome is CallOutcome.TIMEOUT
+    assert result.error == type(exc).__name__
 
 
 def _api_error(code: int, status: str) -> errors.APIError:
@@ -233,10 +238,12 @@ async def test_rate_limited_on_429() -> None:
         _api_error(404, "NOT_FOUND"),
         _api_error(500, "INTERNAL"),
         _api_error(503, "UNAVAILABLE"),
+        httpx2.ConnectError("refused"),
+        httpx2.RemoteProtocolError("closed"),
         ConnectionError("network down"),
         RuntimeError("unexpected"),
     ],
-    ids=["400", "403", "404", "500", "503", "connection", "runtime"],
+    ids=["400", "403", "404", "500", "503", "connect", "protocol", "os", "runtime"],
 )
 async def test_error(exc: BaseException) -> None:
     fake = FakeGenerate(exc)

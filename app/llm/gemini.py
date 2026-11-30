@@ -4,8 +4,12 @@
 
 - 구조화 출력: `response_mime_type="application/json"`, `response_schema`는 Pydantic 모델.
   응답 텍스트를 같은 모델로 다시 검증해 돌려준다.
-- 타임아웃은 호출마다 `asyncio.timeout`. 서버 전체 동시 호출은 `LLM_CONCURRENCY` 세마포어.
+- 타임아웃은 호출마다 `asyncio.timeout`. 동시 호출은 `LLM_CONCURRENCY` 세마포어로 막는다.
+  세마포어는 프로세스(uvicorn 워커)마다 하나다: 서버 전체 상한은 워커 수 × `LLM_CONCURRENCY`.
   타임아웃은 세마포어 대기까지 포함한다(호출하는 쪽의 시간 예산이 기준이므로).
+- HTTP는 SDK 기본 백엔드인 `httpx2`로 나간다(`httpx`는 운영 의존성이 아니다).
+  오류 분류: `asyncio` 타임아웃·`httpx2.TimeoutException` → TIMEOUT,
+  `APIError` 429(`RESOURCE_EXHAUSTED`) → RATE_LIMITED, 그 밖의 `APIError`·연결 오류 → ERROR.
 - 재시도하지 않는다. SDK 재시도도 끈다(`HttpRetryOptions(attempts=1)`), 자동 이어 받기
   (`automatic_continuation`)도 끈다. 재시도 여부는 호출하는 쪽이 정한다.
 - 결과는 예외 대신 `LlmResult`로 돌려준다. 분류는 `CallOutcome`
@@ -22,7 +26,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
 
-import httpx
+import httpx2
 from google import genai
 from google.genai import errors, types
 from pydantic import BaseModel, ValidationError
@@ -78,7 +82,10 @@ class LlmResult[T: BaseModel]:
 
 
 class GeminiClient:
-    """프로세스에 하나 만들어 함께 쓴다 (세마포어가 서버 전체 동시 호출을 제한한다)."""
+    """프로세스에 하나 만들어 함께 쓴다 (세마포어가 이 프로세스의 동시 호출을 제한한다).
+
+    `http_transport`는 테스트용이다. SDK가 만드는 `httpx2` 클라이언트에 전송 계층만 바꿔 끼운다.
+    """
 
     def __init__(
         self,
@@ -86,7 +93,7 @@ class GeminiClient:
         recorder: CallRecorder,
         *,
         generate: GenerateContent | None = None,
-        http_client: httpx.AsyncClient | None = None,
+        http_transport: httpx2.AsyncBaseTransport | None = None,
         record_timeout_sec: float = DEFAULT_RECORD_TIMEOUT_SEC,
     ) -> None:
         self._settings = settings
@@ -101,7 +108,9 @@ class GeminiClient:
                 api_key=api_key,
                 http_options=types.HttpOptions(
                     retry_options=types.HttpRetryOptions(attempts=1),
-                    httpx_async_client=http_client,
+                    async_client_args=(
+                        None if http_transport is None else {"transport": http_transport}
+                    ),
                 ),
             )
             generate = self._client.aio.models.generate_content
@@ -164,8 +173,10 @@ class GeminiClient:
                 outcome, value, error = _parse(response, schema)
             except TimeoutError:
                 outcome, error = CallOutcome.TIMEOUT, f"timeout after {timeout_sec}s"
-            except httpx.TimeoutException as exc:
+            except httpx2.TimeoutException as exc:
                 outcome, error = CallOutcome.TIMEOUT, type(exc).__name__
+            except httpx2.TransportError as exc:
+                outcome, error = CallOutcome.ERROR, type(exc).__name__
             except errors.APIError as exc:
                 rate_limited = exc.code == 429 or exc.status == "RESOURCE_EXHAUSTED"
                 outcome = CallOutcome.RATE_LIMITED if rate_limited else CallOutcome.ERROR

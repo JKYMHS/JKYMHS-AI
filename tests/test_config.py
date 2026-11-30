@@ -38,7 +38,9 @@ def test_defaults_match_trd(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s.compose_call_timeout_sec == 12
     assert s.compose_thinking_budget == 0
     assert s.compose_max_output_tokens == 1024
-    assert s.llm_concurrency == 24
+    # 프로세스당 값. 서버 전체 24(TRD 5.3) = 워커 2 × 12
+    assert s.llm_concurrency == 12
+    assert s.uvicorn_workers * s.llm_concurrency == 24
     assert s.course_overlap_max == 0.5
     assert s.reason_max_chars == 40
     assert s.uvicorn_workers == 2
