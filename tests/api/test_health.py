@@ -97,3 +97,32 @@ async def test_registered_checks_are_included(monkeypatch: pytest.MonkeyPatch) -
     assert bad.json()["checks"]["db"] is False
     assert bad.json()["checks"]["slow"] is False
     assert "db down" not in bad.text
+
+
+OTHER_METHODS = ["HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"]
+
+
+@pytest.mark.parametrize("method", ["GET", *OTHER_METHODS])
+async def test_other_hosts_get_404_for_every_method(method: str) -> None:
+    async with client_for(make_app(), client_host="10.0.0.5") as client:
+        resp = await client.request(method, "/health")
+        unknown = await client.request(method, "/no-such-path")
+    assert resp.status_code == 404
+    assert resp.content == unknown.content
+    assert "allow" not in resp.headers
+
+
+@pytest.mark.parametrize("method", OTHER_METHODS)
+async def test_allowed_host_other_methods_get_405(method: str) -> None:
+    async with client_for(make_app()) as client:
+        resp = await client.request(method, "/health")
+    assert resp.status_code == 405
+    assert resp.headers["allow"] == "GET"
+    if method != "HEAD":
+        assert resp.json()["code"] == "METHOD_NOT_ALLOWED"
+
+
+async def test_only_get_is_in_openapi() -> None:
+    async with client_for(make_app()) as client:
+        schema = (await client.get("/openapi.json")).json()
+    assert set(schema["paths"]["/health"]) == {"get"}

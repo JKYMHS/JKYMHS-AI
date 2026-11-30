@@ -58,7 +58,11 @@ def error_response(
 
 
 def not_found() -> ApiError:
-    """없는 경로와 같은 404. 경로가 있다는 사실을 드러내지 않을 때 쓴다."""
+    """없는 경로와 같은 404 본문을 만든다.
+
+    응답만으로는 경로가 있는지 구별되지 않게 한다. `/docs`·`/openapi.json`이 켜져 있으면
+    거기에 경로가 보이므로, 경로가 드러나지 않는 것은 그 둘을 껐을 때만 맞다.
+    """
     return ApiError(404, "NOT_FOUND", "Not Found")
 
 
@@ -80,6 +84,8 @@ def _field_path(error: dict[str, Any]) -> str:
 
 async def _handle_validation_error(request: Request, exc: Exception) -> JSONResponse:
     # 어느 필드가 어떤 종류로 틀렸는지만 적는다. `input`·`msg`에는 요청 값이 들어갈 수 있다.
+    # 본문 파싱·검증에 실패하면 라우터가 `bind_request_id()`를 부르기 전이므로
+    # 이 로그와 접근 로그에는 Spring의 `requestId`가 없다(`request_id: null`).
     assert isinstance(exc, RequestValidationError)
     errors = list(exc.errors())
     fields = [f"{_field_path(e)}({e.get('type', 'invalid')})" for e in errors]
