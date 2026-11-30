@@ -19,6 +19,9 @@ NAMING_CONVENTION = {"ix": "ix_%(table_name)s_%(column_0_N_name)s"}
 
 DATETIME6 = DATETIME(fsp=6)
 
+# DB.md 3의 `CREATE DATABASE ai`와 같은 값. DB 기본값에 기대지 않고 테이블마다 적는다.
+TABLE_OPTIONS = {"mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_0900_ai_ci"}
+
 
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
@@ -57,6 +60,7 @@ class PlaceProfile(Base):
     """3.1 장소 보강 정보."""
 
     __tablename__ = "place_profiles"
+    __table_args__ = TABLE_OPTIONS
 
     content_id: Mapped[int] = mapped_column(BIGINT, primary_key=True, autoincrement=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
@@ -75,6 +79,7 @@ class CourseOutput(Base):
     """3.3 코스 구성 결과 요약. 사용자 정보와 출발지는 넣지 않는다. 90일 보관."""
 
     __tablename__ = "course_outputs"
+    __table_args__ = TABLE_OPTIONS
 
     id: Mapped[int] = mapped_column(BIGINT, primary_key=True, autoincrement=True)
     request_id: Mapped[int] = mapped_column(BIGINT, nullable=False, index=True)
@@ -92,6 +97,7 @@ class AiCallLog(Base):
     """3.4 LLM 호출 기록. 프롬프트와 응답 원문은 저장하지 않는다. 90일 보관."""
 
     __tablename__ = "ai_call_logs"
+    __table_args__ = TABLE_OPTIONS
 
     id: Mapped[int] = mapped_column(BIGINT, primary_key=True, autoincrement=True)
     request_id: Mapped[int | None] = mapped_column(BIGINT, nullable=True, index=True)
@@ -117,6 +123,7 @@ class AiCallDailyStat(Base):
     """3.5 일별 집계. 계속 보관."""
 
     __tablename__ = "ai_call_daily_stats"
+    __table_args__ = TABLE_OPTIONS
 
     stat_date: Mapped[date] = mapped_column(Date, primary_key=True)
     purpose: Mapped[str] = mapped_column(String(20), primary_key=True)
@@ -137,6 +144,7 @@ class BatchWatermark(Base):
     """3.6 배치 진행 위치. `job`은 'profile', 'embed'."""
 
     __tablename__ = "batch_watermarks"
+    __table_args__ = TABLE_OPTIONS
 
     job: Mapped[str] = mapped_column(String(40), primary_key=True)
     last_changed_at: Mapped[datetime] = mapped_column(DATETIME6, nullable=False)
@@ -148,7 +156,7 @@ class BatchRun(Base):
     """3.7 배치 실행 기록."""
 
     __tablename__ = "batch_runs"
-    __table_args__ = (Index("ix_batch_runs_job_started_at", "job", "started_at"),)
+    __table_args__ = (Index("ix_batch_runs_job_started_at", "job", "started_at"), TABLE_OPTIONS)
 
     id: Mapped[int] = mapped_column(BIGINT, primary_key=True, autoincrement=True)
     job: Mapped[str] = mapped_column(String(40), nullable=False)

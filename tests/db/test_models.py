@@ -8,7 +8,7 @@ from sqlalchemy.dialects import mysql
 
 from app.db.models import Base, BatchRunStatus, CallOutcome, CallPurpose
 
-DIALECT = mysql.dialect()  # type: ignore[no-untyped-call]
+DIALECT = mysql.dialect()
 
 # 테이블 → 열 → (MySQL 타입, NULL 허용, 서버 기본값). DB.md 3.1, 3.3–3.7.
 EXPECTED: dict[str, dict[str, tuple[str, bool, str | None]]] = {
@@ -181,3 +181,11 @@ def test_enum_values_match_ddl() -> None:
         "ERROR",
     ]
     assert [m.value for m in BatchRunStatus] == ["RUNNING", "SUCCESS", "PARTIAL", "FAILED"]
+
+
+@pytest.mark.parametrize("table_name", sorted(EXPECTED))
+def test_charset_and_collation(table_name: str) -> None:
+    # DB.md 3의 `CREATE DATABASE ai`와 같은 값
+    options = _table(table_name).dialect_kwargs
+    assert options["mysql_charset"] == "utf8mb4"
+    assert options["mysql_collate"] == "utf8mb4_0900_ai_ci"

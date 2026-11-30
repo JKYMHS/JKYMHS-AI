@@ -20,13 +20,15 @@ API 문서(`/docs`, `/redoc`, `/openapi.json`)는 `DOCS_ENABLED=true`일 때만 
 ```sh
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy app
+uv run mypy app alembic tests
 uv run pytest
 ```
 
 ## DB 마이그레이션
 
-`ai` 스키마는 Alembic으로 관리합니다([`docs/DB.md`](docs/DB.md) 3, 6장). 접속 정보는 `.env`의 `AI_DB_*`에서 읽고, `alembic_version`도 `ai` 스키마에 생깁니다. `jkymhs`에는 쓰지 않습니다.
+`ai` 스키마는 Alembic으로 관리합니다([`docs/DB.md`](docs/DB.md) 3, 6장). 접속 정보는 `.env`의 `AI_DB_*`에서 읽고, `alembic_version`도 `ai` 스키마에 생깁니다. `AI_DB_NAME`이 `ai`가 아니거나 `JKYMHS_DB_NAME`과 같으면 실행을 거부합니다.
+
+연결 풀은 워커마다 `AI_DB_POOL_SIZE + AI_DB_MAX_OVERFLOW`(기본 3 + 2)입니다. `UVICORN_WORKERS`를 늘리면 합계가 AI 계정의 `MAX_USER_CONNECTIONS 10`(DB.md 6)을 넘지 않게 줄입니다.
 
 ```sh
 uv run alembic upgrade head          # 최신으로 적용

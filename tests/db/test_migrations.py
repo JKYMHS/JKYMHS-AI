@@ -14,10 +14,12 @@ from sqlalchemy.dialects import mysql
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 from alembic import command
+from app.config import get_settings
+from app.db.engine import UnsafeMigrationTargetError
 from app.db.models import Base
 
 ROOT = Path(__file__).resolve().parents[2]
-DIALECT = mysql.dialect()  # type: ignore[no-untyped-call]
+DIALECT = mysql.dialect()
 
 
 def _config(buffer: io.StringIO | None = None) -> Config:
@@ -55,7 +57,7 @@ def test_creates_tables_in_ai_only(upgrade_sql: str) -> None:
 def test_migration_ddl_matches_models(upgrade_sql: str) -> None:
     statements = {
         m.group(1): _normalize(m.group(0))
-        for m in re.finditer(r"CREATE TABLE (\w+) \(.*?\n\);", upgrade_sql, re.S)
+        for m in re.finditer(r"CREATE TABLE (\w+) \(.*?\n\)[^\n]*;", upgrade_sql, re.S)
     }
     for table in Base.metadata.sorted_tables:
         expected = _normalize(str(CreateTable(table).compile(dialect=DIALECT)) + ";")
@@ -70,6 +72,28 @@ def test_migration_indexes_match_models(upgrade_sql: str) -> None:
         for ix in table.indexes
     }
     assert actual == expected
+
+
+def test_tables_declare_charset_and_collation(upgrade_sql: str) -> None:
+    for name in Base.metadata.tables:
+        match = re.search(rf"CREATE TABLE {name} \(.*?\n\)([^\n]*);", upgrade_sql, re.S)
+        assert match is not None, name
+        assert match.group(1) == "CHARSET=utf8mb4 COLLATE utf8mb4_0900_ai_ci", name
+
+
+def test_refuses_non_ai_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    # env.py가 Spring 스키마나 다른 DB에는 SQL을 만들기 전에 멈춘다.
+    monkeypatch.setenv("AI_DB_NAME", "jkymhs")
+    monkeypatch.setenv("AI_DB_PASSWORD", "db-secret")
+    get_settings.cache_clear()
+    buffer = io.StringIO()
+    try:
+        with pytest.raises(UnsafeMigrationTargetError) as excinfo:
+            command.upgrade(_config(buffer), "head", sql=True)
+    finally:
+        get_settings.cache_clear()
+    assert "db-secret" not in str(excinfo.value)
+    assert "CREATE TABLE" not in buffer.getvalue()
 
 
 def test_downgrade_drops_everything() -> None:

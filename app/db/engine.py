@@ -12,8 +12,16 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.pool import NullPool
 
 from app.config import Settings
+
+# 마이그레이션이 다룰 수 있는 유일한 DB 이름 (DB.md 1, 6)
+AI_SCHEMA = "ai"
+
+
+class UnsafeMigrationTargetError(RuntimeError):
+    """마이그레이션 대상이 `ai` 스키마가 아니다."""
 
 
 def make_db_url(settings: Settings) -> URL:
@@ -29,16 +37,43 @@ def make_db_url(settings: Settings) -> URL:
     )
 
 
-def create_engine(settings: Settings, **kwargs: object) -> AsyncEngine:
+def create_engine(settings: Settings, *, null_pool: bool = False) -> AsyncEngine:
     """`ai` 스키마용 async 엔진.
 
-    같은 인스턴스의 MySQL `wait_timeout`에 끊긴 연결을 쓰지 않도록 꺼내기 전에 확인하고,
-    한 시간마다 연결을 새로 만든다. `kwargs`로 기본값을 덮어쓸 수 있다(예: `poolclass`).
+    풀 크기는 워커마다 `AI_DB_POOL_SIZE + AI_DB_MAX_OVERFLOW`(기본 5)이다. 워커 2개면 10으로
+    AI 계정의 `MAX_USER_CONNECTIONS 10`(DB.md 6)과 같다. 꺼내기 전에 연결을 확인하고
+    (`pool_pre_ping`), `AI_DB_POOL_RECYCLE_SEC`마다 새로 만든다.
+    `null_pool=True`는 연결을 재사용하지 않는다(마이그레이션처럼 한 번 쓰고 끝나는 작업).
     """
-    options: dict[str, object] = {"pool_pre_ping": True, "pool_recycle": 3600}
-    options.update(kwargs)
-    return create_async_engine(make_db_url(settings), **options)
+    url = make_db_url(settings)
+    if null_pool:
+        return create_async_engine(url, poolclass=NullPool)
+    return create_async_engine(
+        url,
+        pool_size=settings.ai_db_pool_size,
+        max_overflow=settings.ai_db_max_overflow,
+        pool_pre_ping=settings.ai_db_pool_pre_ping,
+        pool_recycle=settings.ai_db_pool_recycle_sec,
+    )
 
 
 def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
     return async_sessionmaker(engine, expire_on_commit=False)
+
+
+def ensure_migration_target(settings: Settings) -> None:
+    """마이그레이션 대상 DB가 `ai`인지 확인한다. 아니면 `UnsafeMigrationTargetError`.
+
+    AI 서버는 `jkymhs`에 쓰지 않는다(DB.md 1). 설정을 잘못 넣어 Spring 스키마에
+    테이블을 만들거나 지우는 일을 막는다. 오류 메시지에는 DB 이름만 넣는다.
+    """
+    name = settings.ai_db_name
+    if name == settings.jkymhs_db_name:
+        raise UnsafeMigrationTargetError(
+            f"AI_DB_NAME={name!r}이 JKYMHS_DB_NAME과 같습니다. "
+            "Spring 스키마에는 마이그레이션을 실행하지 않습니다."
+        )
+    if name != AI_SCHEMA:
+        raise UnsafeMigrationTargetError(
+            f"AI_DB_NAME={name!r}: 마이그레이션은 {AI_SCHEMA!r} 스키마에만 실행합니다."
+        )

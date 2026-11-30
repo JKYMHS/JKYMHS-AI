@@ -9,6 +9,7 @@ Create Date: 2026-11-28
 """
 
 from collections.abc import Sequence
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.dialects import mysql
@@ -21,6 +22,9 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 DATETIME6 = mysql.DATETIME(fsp=6)
+
+# DB.md 3의 `CREATE DATABASE ai`와 같은 값
+TABLE_OPTIONS: dict[str, Any] = {"mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_0900_ai_ci"}
 
 
 def upgrade() -> None:
@@ -39,6 +43,7 @@ def upgrade() -> None:
         sa.Column("prompt_version", sa.String(length=20), nullable=False),
         sa.Column("updated_at", DATETIME6, nullable=False),
         sa.PrimaryKeyConstraint("content_id"),
+        **TABLE_OPTIONS,
     )
 
     # 3.3 코스 구성 결과 요약
@@ -55,6 +60,7 @@ def upgrade() -> None:
         sa.Column("latency_ms", sa.Integer(), nullable=False),
         sa.Column("created_at", DATETIME6, nullable=False),
         sa.PrimaryKeyConstraint("id"),
+        **TABLE_OPTIONS,
     )
     op.create_index("ix_course_outputs_request_id", "course_outputs", ["request_id"])
     op.create_index("ix_course_outputs_created_at", "course_outputs", ["created_at"])
@@ -85,6 +91,7 @@ def upgrade() -> None:
         sa.Column("violations_json", sa.JSON(), nullable=True),
         sa.Column("created_at", DATETIME6, nullable=False),
         sa.PrimaryKeyConstraint("id"),
+        **TABLE_OPTIONS,
     )
     op.create_index("ix_ai_call_logs_request_id", "ai_call_logs", ["request_id"])
     op.create_index("ix_ai_call_logs_created_at", "ai_call_logs", ["created_at"])
@@ -106,6 +113,7 @@ def upgrade() -> None:
         sa.Column("latency_p95_ms", sa.Integer(), nullable=False),
         sa.Column("first_pass_rate", mysql.DECIMAL(precision=4, scale=3), nullable=True),
         sa.PrimaryKeyConstraint("stat_date", "purpose", "model"),
+        **TABLE_OPTIONS,
     )
 
     # 3.6 배치 진행 위치
@@ -116,6 +124,7 @@ def upgrade() -> None:
         sa.Column("last_content_id", mysql.BIGINT(), server_default=sa.text("0"), nullable=False),
         sa.Column("updated_at", DATETIME6, nullable=False),
         sa.PrimaryKeyConstraint("job"),
+        **TABLE_OPTIONS,
     )
 
     # 3.7 배치 실행 기록
@@ -131,6 +140,7 @@ def upgrade() -> None:
         sa.Column("api_call_count", sa.Integer(), server_default=sa.text("0"), nullable=False),
         sa.Column("error_message", sa.String(length=1000), nullable=True),
         sa.PrimaryKeyConstraint("id"),
+        **TABLE_OPTIONS,
     )
     op.create_index("ix_batch_runs_job_started_at", "batch_runs", ["job", "started_at"])
 
