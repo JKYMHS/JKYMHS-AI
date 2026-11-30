@@ -6,19 +6,21 @@
 import copy
 import json
 import logging
+import random
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from app.compose.nearest import is_open_on, load_texts
+from app.compose.nearest import is_open_on, load_texts, plan
 from app.contract import AiCourseRequest, AiCourseResponse
 from tests.api.conftest import client_for, make_app
 
 KEY = "test-key-123"
 AUTH = {"Authorization": f"Bearer {KEY}"}
 FIXTURES = Path(__file__).parents[1] / "contract" / "fixtures"
+_WEEKDAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
 REQUEST_FIXTURES = ["request_day_trip.json", "request_kids_3days_required_festival.json"]
 
 
@@ -64,8 +66,13 @@ async def _post(body: dict[str, Any], headers: dict[str, str] | None = None) -> 
         return await client.post("/v1/courses", json=body, headers=headers or {})
 
 
-def _check_course_rules(body: dict[str, Any], resp_json: dict[str, Any]) -> None:
-    """Spring `CourseValidator` 규칙 1–8 중 이 구현이 지켜야 하는 것 (TRD 3.4)."""
+def _check_course_rules(
+    body: dict[str, Any], resp_json: dict[str, Any], check_min: bool = True
+) -> None:
+    """Spring `CourseValidator` 규칙 1–8 중 이 구현이 지켜야 하는 것 (TRD 3.4).
+
+    `check_min=False`는 후보가 모자라 하루 최소 장소 수를 채울 수 없는 요청에만 쓴다.
+    """
     request = AiCourseRequest.model_validate(body)
     response = AiCourseResponse.model_validate(resp_json)
     by_id = {c.content_id: c for c in request.candidates}
@@ -81,7 +88,12 @@ def _check_course_rules(body: dict[str, Any], resp_json: dict[str, Any]) -> None
         assert required <= set(ids), "꼭 포함 장소 누락"
         for d in course.days:
             day = request.conditions.start_date + timedelta(days=d.day_number - 1)
-            assert len(d.items) <= request.rules.places_per_day.max
+            assert len(d.items) <= request.rules.places_per_day.max, (d.day_number, len(d.items))
+            if check_min:
+                assert len(d.items) >= request.rules.places_per_day.min, (
+                    d.day_number,
+                    len(d.items),
+                )
             for item in d.items:
                 candidate = by_id[item.content_id]
                 if not candidate.required:
@@ -95,6 +107,30 @@ async def test_missing_key_is_401() -> None:
     resp = await _post(_load("request_day_trip.json"))
     assert resp.status_code == 401
     assert resp.json()["code"] == "UNAUTHORIZED"
+
+
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer nope"}])
+async def test_broken_json_without_key_is_401(headers: dict[str, str]) -> None:
+    # 본문을 읽기 전에 인증부터 확인한다 (TRD 6: 키 없음·불일치는 401).
+    async with client_for(make_app(ai_api_key=KEY)) as client:
+        resp = await client.post(
+            "/v1/courses",
+            content=b'{"requestId": ',
+            headers={"Content-Type": "application/json", **headers},
+        )
+    assert resp.status_code == 401
+    assert resp.json()["code"] == "UNAUTHORIZED"
+
+
+async def test_broken_json_with_key_is_422() -> None:
+    async with client_for(make_app(ai_api_key=KEY)) as client:
+        resp = await client.post(
+            "/v1/courses",
+            content=b'{"requestId": ',
+            headers={"Content-Type": "application/json", **AUTH},
+        )
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "INVALID_REQUEST"
 
 
 async def test_wrong_key_is_401() -> None:
@@ -129,7 +165,7 @@ async def test_day_trip_starts_nearest_to_origin() -> None:
     # 출발지(37.5701, 126.9832)에서 가장 가까운 곳은 탑골공원(264337).
     first = resp.json()["courses"][0]["days"][0]["items"][0]
     assert first["contentId"] == 264337
-    assert first["reason"] == "공원 · 인기 장소"
+    assert first["reason"] == "공원 · 가까운 동선"
 
 
 @pytest.mark.parametrize("name", REQUEST_FIXTURES)
@@ -137,7 +173,8 @@ async def test_fixture_requests_follow_rules(name: str) -> None:
     body = _load(name)
     resp = await _post(body, AUTH)
     assert resp.status_code == 200
-    _check_course_rules(body, resp.json())
+    # request_day_trip.json은 후보 3곳에 하루 최소 4곳이라 최소 수를 채울 수 없다.
+    _check_course_rules(body, resp.json(), check_min=name != "request_day_trip.json")
 
 
 async def test_kids_trip_places_festival_and_rest_days() -> None:
@@ -151,6 +188,88 @@ async def test_kids_trip_places_festival_and_rest_days() -> None:
         assert 1001 in days
         assert days.get(2830, 1) in (1, 2)
         assert days.get(126508, 3) == 3
+
+
+def _required_rest_request(days: int, candidates: list[dict[str, Any]]) -> dict[str, Any]:
+    data = _load("request_day_trip.json")
+    start = date(2026, 12, 20)  # 일요일
+    data["conditions"].update(
+        startDate=start.isoformat(), endDate=(start + timedelta(days=days - 1)).isoformat()
+    )
+    data["rules"]["placesPerDay"] = {"min": 1, "max": 3}
+    data["candidates"] = candidates
+    return data
+
+
+async def test_required_closed_on_only_day_is_still_included() -> None:
+    # 당일(일요일), 꼭 포함 A가 일요일 휴무.
+    # 꼭 포함은 쉬는 날 검사에서 빠지므로 넣어야 한다(규칙 6).
+    body = _required_rest_request(
+        1, [_candidate(1, 0, required=True, restDays=["SUN"]), _candidate(2, 1)]
+    )
+    resp = await _post(body, AUTH)
+
+    assert resp.status_code == 200
+    _check_course_rules(body, resp.json())
+    for course in resp.json()["courses"]:
+        assert 1 in {item["contentId"] for d in course["days"] for item in d["items"]}
+
+
+async def test_required_open_only_on_first_day_keeps_min_places() -> None:
+    # 3일(일·월·화), 후보 7곳, 꼭 포함 A는 1일차(일요일)에만 연다.
+    candidates = [_candidate(1, 0, required=True, restDays=["MON", "TUE"])]
+    candidates += [_candidate(10 + i, i + 1) for i in range(6)]
+    body = _required_rest_request(3, candidates)
+    resp = await _post(body, AUTH)
+
+    assert resp.status_code == 200
+    _check_course_rules(body, resp.json())
+    for course in resp.json()["courses"]:
+        day_of = {item["contentId"]: d["dayNumber"] for d in course["days"] for item in d["items"]}
+        assert day_of[1] == 1
+
+
+def _random_request(rng: random.Random) -> dict[str, Any]:
+    """무작위 요청: 기간·하루 장소 수·쉬는 요일·축제·꼭 포함 장소를 섞는다."""
+    days = rng.randint(1, 4)
+    start = date(2026, 12, 1) + timedelta(days=rng.randint(0, 30))
+    low = rng.randint(1, 4)
+    data = _load("request_day_trip.json")
+    data["conditions"].update(
+        startDate=start.isoformat(), endDate=(start + timedelta(days=days - 1)).isoformat()
+    )
+    if rng.random() < 0.2:
+        data["conditions"]["origin"] = None
+    data["rules"].update(courses=3, placesPerDay={"min": low, "max": low + 1})
+    candidates = []
+    for i in range(rng.randint(1, 41)):
+        c = _candidate(100 + i, i, lat=37.5 + rng.random() * 0.1, lng=126.9 + rng.random() * 0.1)
+        roll = rng.random()
+        if roll < 0.3:
+            c["restDays"] = rng.sample(_WEEKDAYS, rng.randint(1, 3))
+        elif roll < 0.4:
+            first = start + timedelta(days=rng.randint(-3, days + 2))
+            last = first + timedelta(days=rng.randint(0, 3))
+            c.update(eventStartDate=first.isoformat(), eventEndDate=last.isoformat())
+        elif roll < 0.45:
+            c["restDays"] = None
+        candidates.append(c)
+    # 꼭 포함 장소는 전체 칸 수(일수 × 최대)를 넘지 않게 한다.
+    n_required = min(len(candidates), rng.randint(0, 3), days * (low + 1))
+    for c in rng.sample(candidates, n_required):
+        c["required"] = True
+    data["candidates"] = candidates
+    return data
+
+
+def test_random_requests_never_drop_required() -> None:
+    rng = random.Random(20261130)
+    texts = load_texts()
+    for _ in range(500):
+        body = _random_request(rng)
+        response = plan(AiCourseRequest.model_validate(body), texts)
+        # 하루 최소 수는 후보·쉬는 날에 따라 채울 수 없는 경우가 있어 여기서는 보지 않는다.
+        _check_course_rules(body, response.model_dump(mode="json"), check_min=False)
 
 
 async def test_few_candidates_keep_min_places_on_later_days() -> None:
