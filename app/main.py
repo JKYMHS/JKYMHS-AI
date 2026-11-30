@@ -3,6 +3,8 @@
 from fastapi import FastAPI
 
 from app.api.auth import warn_if_api_key_missing
+from app.api.auth_first import AuthFirstMiddleware
+from app.api.courses import router as courses_router
 from app.api.errors import register_error_handlers
 from app.api.health import install_health
 from app.config import Settings, get_settings
@@ -23,10 +25,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/openapi.json" if docs else None,
     )
     app.state.settings = settings
-    # 오류 미들웨어가 로깅 미들웨어 안쪽에 오도록 먼저 등록한다.
+    # 미들웨어는 나중에 붙인 것이 바깥이다: 로깅 > 오류 > 인증 먼저 확인 > 라우터.
+    # `/v1/`은 본문을 읽기 전에 인증부터 확인한다 (깨진 JSON도 키가 없으면 401).
+    app.add_middleware(AuthFirstMiddleware, prefix="/v1/")
     register_error_handlers(app)
     app.add_middleware(RequestLoggingMiddleware)
     install_health(app)
+    app.include_router(courses_router)
     return app
 
 
