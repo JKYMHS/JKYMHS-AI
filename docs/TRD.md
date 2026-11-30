@@ -162,6 +162,7 @@ AI 서버의 자체 점검(5.4)은 이 규칙을 그대로 따릅니다.
 | 4 | 시각 계산 방식 공유: `RouteService.estimate`의 식, 첫날 출발·둘째 날 시작 시각, 식사 칸이 시간표에 들어가는 방식 | AI 자체 점검이 Spring과 같은 시각을 계산해야 규칙 10을 미리 지킬 수 있음 |
 | 5 | (결정 3) `profile.recentContentIds` | 임베딩 기반 개인화 |
 | 6 | (나중에) `POST /v1/candidates/rank` | 인기 점수가 0인 동안 후보 풀 재정렬 |
+| 8 | `candidates[]`에 분류 코드 `lcls2` 추가 | 취향 상위 분류(`topCategories`)는 `lcls2` 코드인데 후보에는 소분류 이름(`category`)만 있어, 코스 3(덜 알려진·취향 위주)에 취향을 반영할 수 없음 (T3-5에서 발견) |
 | 7 | 후보 수가 `placesPerDay.min × 일수`보다 적으면 `min`을 낮춰 보내기 | Spring은 후보가 "일수 × 2곳" 이상이면 AI를 부름. 예: 당일·알찬 페이스(`packed`, 하루 4–5곳)에 후보 3곳이면 AI 코스도 기본 코스도 규칙 3을 지킬 수 없음 (T1-4에서 발견) |
 
 **계약 해석 확인 사항** (T1-2에서 정함, T0-3에서 Spring 담당과 확인)
@@ -176,7 +177,7 @@ AI 서버의 자체 점검(5.4)은 이 규칙을 그대로 따릅니다.
 
 | API | 용도 |
 |---|---|
-| `GET /health` | 프로세스 상태와 설정 확인(`gemini_configured`, `api_key_configured`). DB 연결 확인은 DB를 쓰는 작업(T1-6)에서 확인 항목으로 추가합니다. 인증 없음. `HEALTH_ALLOWED_HOSTS`에 없는 주소에는 모든 메서드에 404. 하나라도 실패하면 본문 `status`가 `degraded`이고 HTTP는 200 |
+| `GET /health` | 프로세스 상태와 설정 확인(`gemini_configured`, `api_key_configured`). DB 연결 확인은 코스 구성 파이프라인이 DB(`ai_call_logs`, `course_outputs`)를 실제로 쓰기 시작할 때(T3-7) 확인 항목으로 추가합니다. 인증 없음. `HEALTH_ALLOWED_HOSTS`에 없는 주소에는 모든 메서드에 404. 하나라도 실패하면 본문 `status`가 `degraded`이고 HTTP는 200 |
 
 ---
 
@@ -214,8 +215,9 @@ async def compose_courses(req: AiCourseRequest) -> AiCourseResponse:
 | `thinking_budget` | 0으로 시작, 평가 결과에 따라 512·1024 비교 |
 | 구조화 출력 | `response_mime_type="application/json"`, `response_schema` = 코스 1개 스키마 |
 | `max_output_tokens` | 1,024 (3박 4일 × 5곳 기준으로 측정 후 조정) |
-| 타임아웃 | 호출당 12초 |
-| 동시 호출 | 요청당 3개, 서버 전체는 세마포어로 24개(Spring 실행기 8 × 3) |
+| 타임아웃 | 호출당 12초. 동시 호출 제한(세마포어) 대기 시간을 포함합니다 |
+| 동시 호출 | 요청당 3개. 세마포어는 프로세스(uvicorn 워커)마다 `LLM_CONCURRENCY`=12개, 워커 2개 합쳐 24개(Spring 실행기 8 × 3) |
+| SDK 자동 동작 | `google-genai`의 자동 재시도와 automatic continuation을 끕니다(18초 한도를 지키기 위해). 재시도 여부는 파이프라인이 정합니다 |
 | 프롬프트 | 고정 부분(역할, 규칙, 출력 형식, 예시)을 앞에, 바뀌는 부분(조건, 후보, 위반 목록)을 뒤에. 암묵적 캐싱 대상 |
 | 재요청 | `violations`가 있으면 "직전 응답이 어긴 규칙" 절로 넣음 |
 
@@ -250,10 +252,11 @@ id|이름|분류|실내|영업|쉬는요일|축제기간|필수|태그|권장체
 보정해도 위반이 남으면 그대로 돌려줍니다. Spring이 위반 목록으로 재요청합니다.
 
 ### 5.5 코스 사이 겹침 (`diversify`)
-꼭 포함 장소를 뺀 장소가 두 코스 사이에서 50% 넘게 겹치면, 뒤 코스의 겹친 장소를 그 코스의 성격에 맞는 다른 후보로 바꿉니다. 바꾼 뒤 5.4를 다시 돌립니다.
+겹침 = 두 코스에서 꼭 포함 장소를 뺀 장소 중 겹친 수 ÷ 둘 중 장소가 적은 쪽의 수. `COURSE_OVERLAP_MAX`(0.5)를 넘으면, 뒤 코스의 겹친 장소를 그 코스의 성격(`config/course_themes.json`)에 맞고 다른 코스에서 덜 쓰인 후보로 바꿉니다. 교체할 때마다 그 코스만 다시 검사해 위반이 늘면 되돌립니다. 겹침 한도 50%는 [제안]입니다(PRD 3.4).
 
 ### 5.6 추천 이유 검사 (`sanitize_reasons`)
-- 40자를 넘거나, 금지 표현(설정 파일: `무료`, `할인`, `원`, `주차`, `예약`, `시까지`, `시부터`, `최고의` 등)이 있으면 그 장소만 기본 문장으로 바꿉니다.
+- 추천 이유가 비었거나 `REASON_MAX_CHARS`(40자)를 넘거나 금지 표현(`config/reason_rules.json`: 가격·금액, 할인, 무료·공짜, 주차, 예약, 영업시간·시각, 휴관, 최상급 표현 등)이 있으면 그 장소만 기본 문장("{분류} · {동행}에게 추천")으로 바꿉니다.
+- 코스 제목은 `TITLE_MAX_CHARS`(20자), 요약은 `SUMMARY_MAX_CHARS`(60자)로 같은 검사를 합니다. Spring은 지금 요약(`summary`)을 쓰지 않습니다(`PlannedCourse`에 제목과 일차만 남김).
 - 바꾼 수는 `ai_call_logs.violations_json`에 남깁니다.
 
 ### 5.7 시간 예산
@@ -391,9 +394,11 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | `COMPOSE_CALL_TIMEOUT_SEC` | 12 |
 | `COMPOSE_THINKING_BUDGET` | 0 |
 | `COMPOSE_MAX_OUTPUT_TOKENS` | 1024 |
-| `LLM_CONCURRENCY` | 24 |
+| `LLM_CONCURRENCY` | 12 (프로세스당) |
 | `COURSE_OVERLAP_MAX` | 0.5 |
 | `REASON_MAX_CHARS` | 40 |
+| `TITLE_MAX_CHARS` / `SUMMARY_MAX_CHARS` | 20 / 60 |
+| `REPAIR_MIN_STAY_MIN` | 30 (보정 때 체류 시간 하한) |
 | `PROMPT_COMPOSE_VERSION` | 최신 검증 버전 |
 | `UVICORN_WORKERS` | 2 |
 | `GEMINI_MONTHLY_BUDGET_USD` | (팀 결정) |
