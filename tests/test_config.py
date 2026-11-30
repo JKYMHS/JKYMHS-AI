@@ -92,3 +92,13 @@ def test_call_timeout_must_be_below_deadline(monkeypatch: pytest.MonkeyPatch, ti
     monkeypatch.setenv("COMPOSE_CALL_TIMEOUT_SEC", timeout)
     with pytest.raises(ValueError, match="compose_call_timeout_sec"):
         Settings(_env_file=None)
+
+
+def test_repair_min_stay(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("REPAIR_MIN_STAY_MIN", raising=False)
+    assert Settings(_env_file=None).repair_min_stay_min == 30
+
+    # Spring이 30분 미만을 90분으로 바꾸므로 30 아래는 받지 않는다
+    monkeypatch.setenv("REPAIR_MIN_STAY_MIN", "20")
+    with pytest.raises(ValueError, match="repair_min_stay_min"):
+        Settings(_env_file=None)

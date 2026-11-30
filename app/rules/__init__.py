@@ -8,6 +8,9 @@ from app.rules.course_rules import (
     MealSlot,
     MealType,
     PlaceSlot,
+    Violation,
+    ViolationKind,
+    check_course,
     course_timeline,
     validate,
 )
@@ -17,6 +20,9 @@ __all__ = [
     "MealSlot",
     "MealType",
     "PlaceSlot",
+    "Violation",
+    "ViolationKind",
+    "check_course",
     "course_timeline",
     "validate",
 ]

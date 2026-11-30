@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     course_overlap_max: float = Field(default=0.5, ge=0, le=1)
     reason_max_chars: int = Field(default=40, gt=0)
     prompt_compose_version: str | None = None  # TRD 11: 최신 검증 버전 (프롬프트 작업에서 정함)
+    # 자체 점검·보정(TRD 5.4)에서 체류 시간을 줄일 때의 하한(분).
+    # Spring은 30–300분 밖의 체류 시간을 90분으로 바꾸므로 30 아래로는 내리지 않는다.
+    repair_min_stay_min: int = Field(default=30, ge=30, le=300)
 
     # 운영 (TRD 10, 11)
     uvicorn_workers: int = Field(default=2, gt=0)
