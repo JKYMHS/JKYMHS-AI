@@ -21,14 +21,21 @@ from pydantic.alias_generators import to_camel
 _HHMM = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
 
 
-def _parse_hhmm(value: Any) -> Any:
-    """`"HH:mm"`만 받는다 (Spring `@JsonFormat(pattern = "HH:mm")`). `time` 객체는 그대로 둔다."""
+def _parse_hhmm(value: Any) -> time:
+    """`"HH:mm"` 문자열만 받는다 (Spring `@JsonFormat(pattern = "HH:mm")`).
+
+    정수(초)·`"HH:mm:ss"`·`"25:00"` 같은 값은 오류다. JSON으로는 올 수 없지만,
+    파이썬 코드에서 만들 때를 위해 초 이하가 0이고 시간대가 없는 `time` 객체는 받는다.
+    """
+    if isinstance(value, time):
+        if value.second or value.microsecond or value.tzinfo is not None:
+            raise ValueError("시각은 HH:mm까지만 쓸 수 있습니다")
+        return value
     if isinstance(value, str):
         match = _HHMM.fullmatch(value)
-        if match is None:
-            raise ValueError(f"시각은 HH:mm 형식이어야 합니다: {value!r}")
-        return time(int(match[1]), int(match[2]))
-    return value
+        if match is not None:
+            return time(int(match[1]), int(match[2]))
+    raise ValueError("시각은 HH:mm 형식의 문자열이어야 합니다")
 
 
 def _format_hhmm(value: time) -> str:
@@ -67,9 +74,12 @@ class _ContractModel(BaseModel):
 
 
 class _RequestModel(_ContractModel):
-    """요청은 읽기만 한다 (Java record처럼 바꾸지 않는다)."""
+    """요청은 읽기만 한다 (Java record처럼 바꾸지 않는다).
 
-    model_config = ConfigDict(frozen=True)
+    검증 오류 메시지에 입력값을 넣지 않는다. 입력에 출발지 좌표가 들어 있기 때문이다 (TRD 8).
+    """
+
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
 
 # ---------------------------------------------------------------------------
@@ -78,8 +88,10 @@ class _RequestModel(_ContractModel):
 
 
 class Point(_RequestModel):
-    lat: float
-    lng: float
+    """좌표. 출발지에 쓰이므로 repr·str에 숫자를 보여 주지 않는다 (TRD 8)."""
+
+    lat: float = Field(repr=False)
+    lng: float = Field(repr=False)
 
 
 class Conditions(_RequestModel):
@@ -92,7 +104,7 @@ class Conditions(_RequestModel):
     indoor: bool
     time_of_day: TimeOfDay
     """둘째 날부터의 시작 시간대."""
-    origin: Point | None = None
+    origin: Point | None = Field(default=None, repr=False)
     """첫째 날 출발지. 거리 계산에만 쓴다. 저장·로그·LLM 전송 금지 (TRD 8)."""
 
     def days(self) -> int:

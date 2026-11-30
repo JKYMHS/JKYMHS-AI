@@ -5,14 +5,21 @@ Jackson은 null 필드도 그대로 쓰므로 왕복 결과에 null이 남아야
 """
 
 import json
-from datetime import date, time
+from datetime import UTC, date, time
 from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
-from app.contract import AiCourseRequest, AiCourseResponse, Candidate, Conditions, Item
+from app.contract import (
+    AiCourseRequest,
+    AiCourseResponse,
+    Candidate,
+    Conditions,
+    Item,
+    Point,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 REQUEST_FIXTURES = ["request_day_trip.json", "request_kids_3days_required_festival.json"]
@@ -129,11 +136,42 @@ def test_time_objects_are_accepted_from_python() -> None:
 
 
 @pytest.mark.parametrize(
-    "bad", ["25:00", "24:00", "12:60", "9:00", "09:00:00", "0900", "", "aa:bb"]
+    "bad",
+    [
+        "25:00",
+        "24:00",
+        "12:60",
+        "9:00",
+        "09:00:00",
+        "09:00:00.000",
+        "0900",
+        "09:00 ",
+        "",
+        "aa:bb",
+        36000,
+        0,
+        36000.0,
+        True,
+        [9, 0],
+        {"hour": 9},
+        time(9, 0, 30),
+        time(9, 0, 0, 1),
+        time(9, 0, tzinfo=UTC),
+    ],
 )
-def test_invalid_time_is_rejected(bad: str) -> None:
+def test_invalid_time_is_rejected(bad: Any) -> None:
+    """`"HH:mm"` 문자열이 아니면 오류다 (정수 초, 초가 있는 시각 등)."""
     with pytest.raises(ValidationError):
         Candidate.model_validate(_candidate(openTime=bad))
+
+
+@pytest.mark.parametrize("bad", [36000, "10:00:00", "25:00"])
+def test_invalid_time_is_rejected_from_json(bad: Any) -> None:
+    data = _request()
+    data["conditions"]["startTime"] = bad
+
+    with pytest.raises(ValidationError):
+        AiCourseRequest.model_validate_json(json.dumps(data))
 
 
 def test_invalid_date_is_rejected() -> None:
@@ -320,3 +358,51 @@ def test_request_is_immutable() -> None:
 
     with pytest.raises(ValidationError):
         model.request_id = 1  # type: ignore[misc]
+
+
+# --- 출발지 좌표 노출 (TRD 8) -------------------------------------------------
+
+
+ORIGIN_NUMBERS = ("37.5701", "126.9832")
+
+
+def test_origin_is_not_in_repr_or_str() -> None:
+    model = AiCourseRequest.model_validate(_load("request_day_trip.json"))
+    assert model.conditions.origin is not None
+
+    for obj in (model, model.conditions, model.conditions.origin):
+        for text in (repr(obj), str(obj)):
+            for number in ORIGIN_NUMBERS:
+                assert number not in text
+
+
+def test_point_repr_hides_coordinates() -> None:
+    point = Point(lat=37.5701, lng=126.9832)
+
+    assert repr(point) == "Point()"
+    assert "37" not in str(point)
+    assert "126" not in str(point)
+
+
+def test_origin_is_still_serialized() -> None:
+    """repr에서만 숨긴다. Spring 계약대로 읽고 쓰는 값은 그대로다."""
+    model = AiCourseRequest.model_validate(_load("request_day_trip.json"))
+
+    assert model.model_dump(mode="json")["conditions"]["origin"] == {
+        "lat": 37.5701,
+        "lng": 126.9832,
+    }
+
+
+def test_validation_error_message_does_not_include_origin() -> None:
+    """다른 필드가 틀려도 오류 메시지에 conditions 입력(출발지 포함)이 찍히지 않는다."""
+    data = _request()
+    del data["conditions"]["startDate"]
+    data["conditions"]["startTime"] = "25:00"
+
+    with pytest.raises(ValidationError) as info:
+        AiCourseRequest.model_validate(data)
+
+    message = str(info.value)
+    for number in ORIGIN_NUMBERS:
+        assert number not in message
