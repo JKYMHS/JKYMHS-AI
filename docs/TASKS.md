@@ -46,7 +46,7 @@
 | T1-3 | [x] | Bearer 인증, 오류 형식, `GET /health` | AI | T1-1 | TRD 3.1, 4, 6 | 키 없으면 401 | 2026-11-30 PR #3 머지. 키 없으면 401(본문보다 먼저 확인), 허용하지 않은 주소의 `/health`는 모든 메서드 404 |
 | T1-4 | [~] | **임시 `POST /v1/courses`**: LLM 없이 가까운 순으로 코스 3개를 돌려주는 구현 | AI | T1-2, T1-3 | TRD 3 | Spring `ai.provider=http`로 붙여 FE까지 동작 | 2026-11-30 PR #6 머지. 꼭 포함 누락 0건(무작위 1만 건). 완료 기준인 Spring `ai.provider=http` 연동 확인이 남음(배포 위치 T0-6 확정 후) |
 | T1-5 | [x] | `ai` 스키마 Alembic 마이그레이션 (`place_embeddings` 제외) | AI | T0-5 | DB.md 3 | 적용·롤백 확인 | 2026-11-30 PR #5 머지. 임시 MySQL 8.4로만 검증(실제 적용은 T0-5 후). 연결 풀 3+2, `jkymhs` 대상 실행 거부 |
-| T1-6 | [~] | LLM 클라이언트(Claude): 비동기 호출, 타임아웃, 구조화 출력, `ai_call_logs` 기록, `prompts/` 로딩 | AI | T0-1, T1-5 | TRD 5.3, 5.8 | 테스트 호출이 기록됨 | 2026-12-01 Gemini 클라이언트(PR #10)를 Claude로 교체 중. 키가 없어 가짜 응답으로 검증, 실제 호출은 T0-1 후 |
+| T1-6 | [~] | LLM 클라이언트(Claude): 비동기 호출, 타임아웃, 구조화 출력, `ai_call_logs` 기록, `prompts/` 로딩 | AI | T0-1, T1-5 | TRD 5.3, 5.8 | 테스트 호출이 기록됨 | 2026-12-01 PR #16 머지: Gemini 클라이언트(PR #10)를 Claude(anthropic 1.17.0)로 교체, `ai_call_logs` 0002 마이그레이션(임시 MySQL 8.4 왕복 확인). 키가 없어 가짜 응답으로만 검증. 남은 것: 실제 호출(T0-1 후, 12초 안에 끝나는지·fallback beta·스키마 수용·캐시 적중 확인), 거절 후 대체 모델이 응답했을 때 `usage.iterations` 토큰 합산과 fallback 여부 기록, 테스트용 `httpx2`를 dev 의존성에 명시, T2-2에서 Batches로 옮길 때 `fallbacks` 인자 제거 |
 
 ---
 
