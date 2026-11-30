@@ -48,8 +48,8 @@ def _settings(request: Request) -> Settings:
     return settings
 
 
-async def _gemini_configured(request: Request) -> bool:
-    return bool(_settings(request).gemini_api_key.get_secret_value())
+async def _llm_configured(request: Request) -> bool:
+    return bool(_settings(request).anthropic_api_key.get_secret_value())
 
 
 async def _api_key_configured(request: Request) -> bool:
@@ -101,6 +101,6 @@ async def health_other_methods(request: Request) -> None:
 def install_health(app: FastAPI) -> None:
     """기본 확인 항목을 등록하고 라우터를 붙인다."""
     app.state.health_checks = {}
-    register_health_check(app, "gemini_configured", _gemini_configured)
+    register_health_check(app, "llm_configured", _llm_configured)
     register_health_check(app, "api_key_configured", _api_key_configured)
     app.include_router(router)

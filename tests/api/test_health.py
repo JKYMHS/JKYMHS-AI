@@ -44,33 +44,33 @@ def test_allowed_hosts_env_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_ok_when_all_configured() -> None:
-    async with client_for(make_app(ai_api_key="k", gemini_api_key="g")) as client:
+    async with client_for(make_app(ai_api_key="k", anthropic_api_key="g")) as client:
         resp = await client.get("/health")
     assert resp.json() == {
         "status": "ok",
-        "checks": {"gemini_configured": True, "api_key_configured": True},
+        "checks": {"llm_configured": True, "api_key_configured": True},
     }
 
 
 async def test_degraded_when_something_missing() -> None:
-    async with client_for(make_app(ai_api_key="k", gemini_api_key="")) as client:
+    async with client_for(make_app(ai_api_key="k", anthropic_api_key="")) as client:
         resp = await client.get("/health")
     assert resp.status_code == 200
     assert resp.json() == {
         "status": "degraded",
-        "checks": {"gemini_configured": False, "api_key_configured": True},
+        "checks": {"llm_configured": False, "api_key_configured": True},
     }
 
 
 async def test_health_needs_no_auth() -> None:
-    async with client_for(make_app(ai_api_key="k", gemini_api_key="g")) as client:
+    async with client_for(make_app(ai_api_key="k", anthropic_api_key="g")) as client:
         resp = await client.get("/health", headers={"Authorization": "Bearer wrong"})
     assert resp.status_code == 200
 
 
 async def test_registered_checks_are_included(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(health_module, "CHECK_TIMEOUT_SEC", 0.05)
-    app = make_app(ai_api_key="k", gemini_api_key="g")
+    app = make_app(ai_api_key="k", anthropic_api_key="g")
 
     async def passes(request: Request) -> bool:
         return True

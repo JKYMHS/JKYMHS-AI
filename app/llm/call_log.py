@@ -1,7 +1,7 @@
 """LLM 호출 기록 (`ai.ai_call_logs`, DB.md 3.4).
 
 - 호출 한 번에 한 행. 프롬프트와 응답 원문은 받지도 저장하지도 않는다. 메타데이터만 남긴다.
-- 기록 실패는 LLM 결과에 영향을 주지 않는다. `GeminiClient`가 예외를 잡아 로그만 남긴다.
+- 기록 실패는 LLM 결과에 영향을 주지 않는다. `ClaudeClient`가 예외를 잡아 로그만 남긴다.
 """
 
 import logging
@@ -33,12 +33,12 @@ class CallLogEntry:
     course_theme: str | None
     model: str
     prompt_version: str
-    thinking_budget: int | None
+    effort: str | None
     prompt_tokens: int | None
     output_tokens: int | None
-    thoughts_tokens: int | None
-    cached_tokens: int | None
-    finish_reason: str | None
+    cache_read_tokens: int | None
+    cache_creation_tokens: int | None
+    stop_reason: str | None
     latency_ms: int
     outcome: CallOutcome
     is_batch: bool = False
@@ -65,13 +65,13 @@ class SqlCallRecorder:
             course_theme=entry.course_theme,
             model=entry.model,
             prompt_version=entry.prompt_version,
-            thinking_budget=entry.thinking_budget,
+            effort=entry.effort,
             is_batch=entry.is_batch,
             prompt_tokens=entry.prompt_tokens,
             output_tokens=entry.output_tokens,
-            thoughts_tokens=entry.thoughts_tokens,
-            cached_tokens=entry.cached_tokens,
-            finish_reason=entry.finish_reason,
+            cache_read_tokens=entry.cache_read_tokens,
+            cache_creation_tokens=entry.cache_creation_tokens,
+            stop_reason=entry.stop_reason,
             latency_ms=entry.latency_ms,
             outcome=entry.outcome,
             violations_json=entry.violations_json,
