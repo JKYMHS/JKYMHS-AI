@@ -1,0 +1,38 @@
+{
+  "_comment": "코스 성격 (PRD 3.4, TRD 5.5). 코스 순서대로 1 인기·대표, 2 이동이 짧은, 3 덜 알려진. 코드에 하드코딩하지 않는다 (TRD 11). 겹침 줄이기(diversify)가 교체 후보를 고를 때 점수 = rankWeight × 순위 점수 + proximityWeight × 가까움 점수. 순위 점수는 Spring 후보 순서(점수 높은 순)로 1(맨 앞)–0(맨 뒤), 가까움 점수는 1 / (1 + 우회 거리 km / proximityScaleKm). rankWeight가 음수면 뒤쪽(덜 알려진) 후보를 고른다. title·summary는 추천 이유 검사(sanitize_reasons)가 제목·요약을 바꿀 때 쓰는 기본 문장이다. 확인할 수 없는 수식어(최고의 등)는 쓰지 않는다 (PRD 3.5).",
+  "proximityScaleKm": 2.0,
+  "themes": [
+    {
+      "key": "popular",
+      "description": "인기·대표 명소 위주",
+      "title": "인기 명소 코스",
+      "summary": "대표 명소를 중심으로 둘러보는 코스",
+      "rankWeight": 1.0,
+      "proximityWeight": 0.5
+    },
+    {
+      "key": "relaxed",
+      "description": "이동이 짧은 여유로운 동선",
+      "title": "여유로운 동선 코스",
+      "summary": "가까운 장소끼리 묶어 이동을 줄인 코스",
+      "rankWeight": 0.2,
+      "proximityWeight": 1.0
+    },
+    {
+      "key": "hidden",
+      "description": "취향 분류와 덜 알려진 장소 위주",
+      "title": "숨은 명소 코스",
+      "summary": "덜 알려진 장소를 골라 담은 코스",
+      "rankWeight": -1.0,
+      "proximityWeight": 0.5
+    }
+  ],
+  "extraTheme": {
+    "key": "extra",
+    "description": "코스가 themes보다 많을 때. {n}은 코스 번호(1부터)",
+    "title": "추천 코스 {n}",
+    "summary": "가까운 장소를 차례로 둘러보는 코스",
+    "rankWeight": 0.0,
+    "proximityWeight": 1.0
+  }
+}
