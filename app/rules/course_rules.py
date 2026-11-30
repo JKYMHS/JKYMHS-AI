@@ -28,15 +28,21 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, time, timedelta
-from enum import Enum
+from enum import Enum, StrEnum
+from functools import lru_cache
 
-from app.contract import AiCourseRequest, AiCourseResponse, Candidate, Course, Point
+from app.contract import AiCourseRequest, AiCourseResponse, Candidate, Course, Item, Point
 
 __all__ = [
+    "CourseCheck",
+    "CourseChecker",
     "DayTimeline",
     "MealSlot",
     "MealType",
     "PlaceSlot",
+    "Violation",
+    "ViolationKind",
+    "check_course",
     "course_timeline",
     "validate",
 ]
@@ -196,6 +202,7 @@ def _distance_meters(from_lat: float, from_lng: float, to_lat: float, to_lng: fl
     return _java_round(2 * _EARTH_RADIUS_METERS * math.atan2(math.sqrt(a), math.sqrt(1 - a)))
 
 
+@lru_cache(maxsize=65536)
 def _estimate_minutes(from_lat: float, from_lng: float, to_lat: float, to_lng: float) -> int:
     """직선거리 어림 이동 시간(분) (`RouteService.estimate`).
 
@@ -281,6 +288,45 @@ def _origin_point(context: _Context) -> tuple[float, float] | None:
 # ---------------------------------------------------------------------------
 
 
+class ViolationKind(StrEnum):
+    """위반 종류. 괄호 안은 TRD 3.4의 규칙 번호다."""
+
+    COURSE_COUNT = "course_count"
+    """(1) 코스 수가 모자람."""
+    DAY_NUMBERS = "day_numbers"
+    """(2) `dayNumber`가 1–N 밖이거나 두 번 나옴."""
+    MISSING_DAYS = "missing_days"
+    """(2) 날짜 N일이 다 있지 않음."""
+    PLACES_PER_DAY = "places_per_day"
+    """(3) 하루 장소 수가 범위 밖."""
+    NOT_CANDIDATE = "not_candidate"
+    """(4) 후보에 없는 장소."""
+    DUPLICATE = "duplicate"
+    """(5) 코스 안에서 같은 장소가 두 번."""
+    REQUIRED_MISSING = "required_missing"
+    """(6) 꼭 포함 장소가 빠짐."""
+    FESTIVAL_DATE = "festival_date"
+    """(7) 축제 기간 밖의 날."""
+    REST_DAY = "rest_day"
+    """(8) 쉬는 요일."""
+    KIDS_LATE = "kids_late"
+    """(9) 아이 동반인데 20:00을 넘겨 끝남."""
+    HOURS = "hours"
+    """(10) 방문 시각이 영업시간 밖."""
+
+
+@dataclass(frozen=True, slots=True)
+class Violation:
+    """위반 하나. `message`는 Spring이 돌려주는 문장과 같다."""
+
+    kind: ViolationKind
+    message: str
+    day_number: int | None = None
+    """위반이 난 일차 (날짜 모양·꼭 포함 누락은 `None`)."""
+    content_id: int | None = None
+    """위반한 장소 (하루 장소 수·날짜 모양은 `None`)."""
+
+
 @dataclass(frozen=True, slots=True)
 class DayTimeline:
     """하루 일정의 임시 시각. Spring이 규칙 10·9를 검사할 때 매기는 시각과 같다.
@@ -348,66 +394,228 @@ def validate(request: AiCourseRequest, response: AiCourseResponse) -> list[str]:
     context = _context(request)
     if len(response.courses) < context.courses:
         return [f"코스는 {context.courses}개가 필요합니다."]
-    violations: list[str] = []
+    violations: list[Violation] = []
     for index in range(context.courses):
         _validate_course(index + 1, response.courses[index], context, violations)
+    return [v.message for v in violations]
+
+
+def check_course(request: AiCourseRequest, course: Course, course_number: int) -> list[Violation]:
+    """코스 하나가 어긴 규칙 2–10을 `validate`와 같은 순서·문장으로 돌려준다 (자체 점검용).
+
+    `course_number`는 문장 앞의 "코스 N: "에 쓰는 번호다 (1부터).
+    `validate`가 응답의 `course_number`번째 코스에 내는 문장과 같다.
+    같은 요청으로 여러 번 검사하면 `CourseChecker`가 빠르다.
+    """
+    violations: list[Violation] = []
+    _validate_course(course_number, course, _context(request), violations)
     return violations
 
 
+@dataclass(frozen=True, slots=True)
+class CourseCheck:
+    violations: list[Violation]
+    """`check_course`와 같은 위반 목록."""
+    move_minutes: int
+    """날마다 장소로 들어오는 이동 시간의 합(분, Spring 이동 추정). 날짜 모양이 어긋나면 0."""
+
+
+type _DayKey = tuple[
+    str, int, tuple[tuple[int, int | None], ...], tuple[float, float] | None, frozenset[int]
+]
+type _DayResult = tuple[tuple[Violation, ...], tuple[int, ...], tuple[float, float] | None, int]
+
+
+class CourseChecker:
+    """같은 요청으로 코스를 여러 번 검사할 때 쓴다 (자체 점검·보정).
+
+    요청에서 만든 검사 문맥을 한 번만 만들고, 하루 검사 결과를 기억해 둔다.
+    하루 검사는 그날 장소·체류 시간, 전날 마지막 장소, 그날 장소 중 앞날에 이미 나온 것만으로
+    정해지므로, 한 날만 바꾼 코스는 그날만 다시 계산한다. 결과는 `check_course`와 같다.
+    """
+
+    def __init__(self, request: AiCourseRequest) -> None:
+        self._context = _context(request)
+        self._days: dict[_DayKey, _DayResult] = {}
+
+    def check(self, course: Course, course_number: int) -> CourseCheck:
+        violations: list[Violation] = []
+        moves = _validate_course(course_number, course, self._context, violations, self._days)
+        return CourseCheck(violations, moves)
+
+    def check_days(self, days: Sequence[Sequence[Item]], course_number: int) -> CourseCheck:
+        """`days[d]`가 `d + 1`일차인 코스를 검사한다. 날 수는 여행 일수와 같아야 한다."""
+        if len(days) != self._context.days:
+            raise ValueError(f"days must have {self._context.days} entries")
+        violations: list[Violation] = []
+        moves = _check_days(f"코스 {course_number}: ", days, self._context, violations, self._days)
+        return CourseCheck(violations, moves)
+
+
 def _validate_course(
-    course_number: int, course: Course, context: _Context, violations: list[str]
-) -> None:
+    course_number: int,
+    course: Course,
+    context: _Context,
+    violations: list[Violation],
+    cache: dict[_DayKey, _DayResult] | None = None,
+) -> int:
+    """위반을 `violations`에 더하고, 이동 시간 합을 돌려준다 (날짜 모양이 어긋나면 0)."""
     prefix = f"코스 {course_number}: "
     day_numbers: set[int] = set()
     for day in course.days:
         if not 1 <= day.day_number <= context.days or day.day_number in day_numbers:
-            violations.append(f"{prefix}dayNumber는 1~{context.days}이 한 번씩 있어야 합니다.")
-            return
+            violations.append(
+                Violation(
+                    ViolationKind.DAY_NUMBERS,
+                    f"{prefix}dayNumber는 1~{context.days}이 한 번씩 있어야 합니다.",
+                )
+            )
+            return 0
         day_numbers.add(day.day_number)
     if len(day_numbers) != context.days:
-        violations.append(f"{prefix}날짜 {context.days}일이 모두 있어야 합니다.")
-        return
+        violations.append(
+            Violation(
+                ViolationKind.MISSING_DAYS, f"{prefix}날짜 {context.days}일이 모두 있어야 합니다."
+            )
+        )
+        return 0
+    days = [day.items for day in sorted(course.days, key=lambda d: d.day_number)]
+    return _check_days(prefix, days, context, violations, cache)
 
+
+def _check_days(
+    prefix: str,
+    days: Sequence[Sequence[Item]],
+    context: _Context,
+    violations: list[Violation],
+    cache: dict[_DayKey, _DayResult] | None,
+) -> int:
+    """1일차부터 차례로 규칙 3–10, 끝에 규칙 6. 이동 시간 합을 돌려준다."""
     seen: set[int] = set()
     previous_last = _origin_point(context)
-    for day in sorted(course.days, key=lambda d: d.day_number):
-        day_date = context.start_date + timedelta(days=day.day_number - 1)
-        items = day.items
-        if not context.min_per_day <= len(items) <= context.max_per_day:
-            violations.append(
-                f"{prefix}{day.day_number}일차 장소는 "
-                f"{context.min_per_day}~{context.max_per_day}곳이어야 합니다 ({len(items)}곳)."
+    total_moves = 0
+    for index, items in enumerate(days):
+        day_number = index + 1
+        key: _DayKey | None = None
+        if cache is not None:
+            key = (
+                prefix,
+                day_number,
+                tuple((item.content_id, item.stay_minutes) for item in items),
+                previous_last,
+                frozenset(item.content_id for item in items if item.content_id in seen),
             )
-        places: list[Candidate] = []
-        stays: list[int] = []
-        for item in items:
-            candidate = context.candidates.get(item.content_id)
-            if candidate is None:
-                violations.append(f"{prefix}후보에 없는 장소입니다: {item.content_id}")
+            hit = cache.get(key)
+            if hit is not None:
+                day_violations, added, last, moves = hit
+                violations.extend(day_violations)
+                seen.update(added)
+                total_moves += moves
+                if last is not None:
+                    previous_last = last
                 continue
-            if candidate.content_id in seen:
-                violations.append(f"{prefix}같은 장소가 두 번 들어갔습니다: {candidate.content_id}")
-                continue
-            seen.add(candidate.content_id)
-            places.append(candidate)
-            stays.append(_stay_of(item.stay_minutes))
-            if not candidate.required:
-                _check_date(prefix, candidate, day_date, violations)
-        _check_hours(prefix, day.day_number, places, stays, previous_last, context, violations)
-        if places:
-            previous_last = (places[-1].lat, places[-1].lng)
+        day_violations_list: list[Violation] = []
+        added_list: list[int] = []
+        last, moves = _check_day(
+            prefix, day_number, items, seen, added_list, previous_last, context, day_violations_list
+        )
+        violations.extend(day_violations_list)
+        total_moves += moves
+        if key is not None and cache is not None:
+            cache[key] = (tuple(day_violations_list), tuple(added_list), last, moves)
+        if last is not None:
+            previous_last = last
     for required_id in context.required_ids:
         if required_id not in seen:
-            violations.append(f"{prefix}꼭 포함할 장소가 빠졌습니다: {required_id}")
+            violations.append(
+                Violation(
+                    ViolationKind.REQUIRED_MISSING,
+                    f"{prefix}꼭 포함할 장소가 빠졌습니다: {required_id}",
+                    content_id=required_id,
+                )
+            )
+    return total_moves
 
 
-def _check_date(prefix: str, candidate: Candidate, day: date, violations: list[str]) -> None:
+def _check_day(
+    prefix: str,
+    day_number: int,
+    items: Sequence[Item],
+    seen: set[int],
+    added: list[int],
+    previous_last: tuple[float, float] | None,
+    context: _Context,
+    violations: list[Violation],
+) -> tuple[tuple[float, float] | None, int]:
+    """하루 검사. 그날 마지막 장소(없으면 `None`)와 이동 시간 합을 돌려준다."""
+    day_date = context.start_date + timedelta(days=day_number - 1)
+    if not context.min_per_day <= len(items) <= context.max_per_day:
+        violations.append(
+            Violation(
+                ViolationKind.PLACES_PER_DAY,
+                f"{prefix}{day_number}일차 장소는 "
+                f"{context.min_per_day}~{context.max_per_day}곳이어야 합니다 ({len(items)}곳).",
+                day_number=day_number,
+            )
+        )
+    places: list[Candidate] = []
+    stays: list[int] = []
+    for item in items:
+        candidate = context.candidates.get(item.content_id)
+        if candidate is None:
+            violations.append(
+                Violation(
+                    ViolationKind.NOT_CANDIDATE,
+                    f"{prefix}후보에 없는 장소입니다: {item.content_id}",
+                    day_number,
+                    item.content_id,
+                )
+            )
+            continue
+        if candidate.content_id in seen:
+            violations.append(
+                Violation(
+                    ViolationKind.DUPLICATE,
+                    f"{prefix}같은 장소가 두 번 들어갔습니다: {candidate.content_id}",
+                    day_number,
+                    candidate.content_id,
+                )
+            )
+            continue
+        seen.add(candidate.content_id)
+        added.append(candidate.content_id)
+        places.append(candidate)
+        stays.append(_stay_of(item.stay_minutes))
+        if not candidate.required:
+            _check_date(prefix, candidate, day_number, day_date, violations)
+    moves = _check_hours(prefix, day_number, places, stays, previous_last, context, violations)
+    last = (places[-1].lat, places[-1].lng) if places else None
+    return last, moves
+
+
+def _check_date(
+    prefix: str, candidate: Candidate, day_number: int, day: date, violations: list[Violation]
+) -> None:
     content_id = candidate.content_id
     if not candidate.runs_on(day):
-        violations.append(f"{prefix}축제 {content_id}는 {day.isoformat()}에 열리지 않습니다.")
+        violations.append(
+            Violation(
+                ViolationKind.FESTIVAL_DATE,
+                f"{prefix}축제 {content_id}는 {day.isoformat()}에 열리지 않습니다.",
+                day_number,
+                content_id,
+            )
+        )
     day_of_week = _DAY_OF_WEEK[day.weekday()]
     if candidate.rest_days is not None and day_of_week[:3] in candidate.rest_days:
-        violations.append(f"{prefix}{content_id}는 {day.isoformat()}({day_of_week})에 쉽니다.")
+        violations.append(
+            Violation(
+                ViolationKind.REST_DAY,
+                f"{prefix}{content_id}는 {day.isoformat()}({day_of_week})에 쉽니다.",
+                day_number,
+                content_id,
+            )
+        )
 
 
 def _check_hours(
@@ -417,8 +625,9 @@ def _check_hours(
     stays: list[int],
     day_origin: tuple[float, float] | None,
     context: _Context,
-    violations: list[str],
-) -> None:
+    violations: list[Violation],
+) -> int:
+    """규칙 9·10. 이동 시간 합을 돌려준다."""
     moves = _moves(places, day_origin)
     for slot in _layout(context.day_start(day_number), stays, moves):
         if not isinstance(slot, PlaceSlot):
@@ -426,13 +635,25 @@ def _check_hours(
         candidate = places[slot.index]
         if context.kids and slot.end > _KIDS_LAST_END_MINUTES:
             violations.append(
-                f"{prefix}아이와 가는 일정은 20:00 전에 끝나야 합니다: {candidate.content_id}"
+                Violation(
+                    ViolationKind.KIDS_LATE,
+                    f"{prefix}아이와 가는 일정은 20:00 전에 끝나야 합니다: {candidate.content_id}",
+                    day_number,
+                    candidate.content_id,
+                )
             )
         if not candidate.required:
-            _check_open(prefix, candidate, slot, violations)
+            _check_open(prefix, day_number, candidate, slot, violations)
+    return sum(moves)
 
 
-def _check_open(prefix: str, candidate: Candidate, slot: PlaceSlot, violations: list[str]) -> None:
+def _check_open(
+    prefix: str,
+    day_number: int,
+    candidate: Candidate,
+    slot: PlaceSlot,
+    violations: list[Violation],
+) -> None:
     # 요청의 openTime·closeTime은 축제면 이미 행사 시작·종료 시각이다
     # (RecommendationWorker.toAiCandidate)
     open_time = candidate.open_time
@@ -446,7 +667,12 @@ def _check_open(prefix: str, candidate: Candidate, slot: PlaceSlot, violations: 
     last_entry_minutes = close_minutes if last_entry is None else _to_minutes(last_entry)
     if slot.start < open_minutes or slot.start > last_entry_minutes or slot.end > close_minutes:
         violations.append(
-            f"{prefix}{candidate.content_id} 방문 시각 "
-            f"{_hhmm(_to_time(slot.start))}~{_hhmm(_to_time(slot.end))}이 "
-            f"영업시간 {_hhmm(open_time)}~{_hhmm(close_time)} 밖입니다."
+            Violation(
+                ViolationKind.HOURS,
+                f"{prefix}{candidate.content_id} 방문 시각 "
+                f"{_hhmm(_to_time(slot.start))}~{_hhmm(_to_time(slot.end))}이 "
+                f"영업시간 {_hhmm(open_time)}~{_hhmm(close_time)} 밖입니다.",
+                day_number,
+                candidate.content_id,
+            )
         )

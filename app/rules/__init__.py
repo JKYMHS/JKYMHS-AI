@@ -4,19 +4,29 @@
 """
 
 from app.rules.course_rules import (
+    CourseCheck,
+    CourseChecker,
     DayTimeline,
     MealSlot,
     MealType,
     PlaceSlot,
+    Violation,
+    ViolationKind,
+    check_course,
     course_timeline,
     validate,
 )
 
 __all__ = [
+    "CourseCheck",
+    "CourseChecker",
     "DayTimeline",
     "MealSlot",
     "MealType",
     "PlaceSlot",
+    "Violation",
+    "ViolationKind",
+    "check_course",
     "course_timeline",
     "validate",
 ]
