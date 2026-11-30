@@ -23,13 +23,13 @@
 ┌──────┐ HTTPS ┌──────────────────────────────────────────────┐  localhost   ┌───────────────────────────┐
 │  FE  │──────▶│ Spring Boot 4.1.1 (Java 21)                    │─────────────▶│ AI 서버 (FastAPI)           │
 │      │◀ poll─│ 접수·횟수 → 후보 → [AI 호출] → 검증·재요청       │  POST        │ POST /v1/courses           │
-└──────┘       │ → 기본 코스 → 시각·경로·식사 → Redis 결과 24h    │  /v1/courses │ 보강 정보 조회 → Gemini      │
+└──────┘       │ → 기본 코스 → 시각·경로·식사 → Redis 결과 24h    │  /v1/courses │ 보강 정보 조회 → Claude      │
                │ 추천 실행기 4–8, 대기열 50, 작업 제한 25초        │  Bearer      │ → 자체 점검·보정 → 응답       │
                └───────────────┬──────────────────────────────┘              │ 배치: 설명문·태그·임베딩       │
                                │                                              └──────┬──────────────┬─────┘
                                ▼                                                     │              ▼
-            ┌───────────── MySQL 8 (jkymhs, ai) · Redis ──────────────┐◀──────────────┘          Gemini
-            │ jkymhs: Spring 소유. AI는 콘텐츠 view만 읽음 (DB.md)        │   ai 스키마 읽기·쓰기    (결제 계정)
+            ┌───────────── MySQL 8 (jkymhs, ai) · Redis ──────────────┐◀──────────────┘       Claude API
+            │ jkymhs: Spring 소유. AI는 콘텐츠 view만 읽음 (DB.md)        │   ai 스키마 읽기·쓰기 (Sonnet 5.5)
             └──────────────────────────────────────────────────────┘
 ```
 
@@ -46,9 +46,9 @@
 |---|---|---|
 | 언어·서버 | Python 3.12, FastAPI, Uvicorn, `asyncio` | [확정] |
 | 오케스트레이션 | 프레임워크 없음(LangGraph·LangChain 쓰지 않음). 일반 async 코드 | [확정] |
-| LLM SDK | `google-genai` (비동기 클라이언트) | [확정] |
-| LLM | Gemini 2.5 Flash. 모델 ID는 설정값 | [확정] · 호출 가능 여부 확인 필요 |
-| 임베딩 | Gemini 임베딩 모델. 개인화·재정렬을 쓸 때만 | [미결] |
+| LLM SDK | 공식 `anthropic` Python SDK 1.x의 `AsyncAnthropic` | [확정 2026-12-01] |
+| LLM | 코스 구성: Claude Sonnet 5.5(`claude-sonnet-5-5`), effort `medium`. 장소 설명문 배치: 같은 모델·effort. 모델 ID와 effort는 설정값 | [확정 2026-12-01] Gemini에서 변경 |
+| 임베딩 | **KURE-v1**(`nlpai-lab/KURE-v1`, MIT, BGE-M3를 한국어로 추가 학습, 5.68억 파라미터, 1024차원)을 115 서버에서 직접 실행. API 비용 없음, 데이터가 외부로 나가지 않음. Anthropic은 임베딩 모델을 제공하지 않음. 메모리 약 2.2GB(fp32), 경량화(int8 ONNX)하면 약 0.6–1GB(추정, 실측 필요). 서버 메모리가 부족하면 장소 임베딩은 개발 PC에서 만들어 넣고 서버는 요청마다 조건 문장만 임베딩 | 모델 [확정 2026-12-01]. 5단계를 할지는 결정 3 |
 | DB | SQLAlchemy 2.x(async) + `asyncmy`, 마이그레이션 Alembic(`ai` 스키마만) | [제안] |
 | 배포 | Docker, 115 인스턴스 안. Spring이 localhost로 호출 | [제안] Spring 담당과 확정 필요 |
 
@@ -177,7 +177,7 @@ AI 서버의 자체 점검(5.4)은 이 규칙을 그대로 따릅니다.
 
 | API | 용도 |
 |---|---|
-| `GET /health` | 프로세스 상태와 설정 확인(`gemini_configured`, `api_key_configured`). DB 연결 확인은 코스 구성 파이프라인이 DB(`ai_call_logs`, `course_outputs`)를 실제로 쓰기 시작할 때(T3-7) 확인 항목으로 추가합니다. 인증 없음. `HEALTH_ALLOWED_HOSTS`에 없는 주소에는 모든 메서드에 404. 하나라도 실패하면 본문 `status`가 `degraded`이고 HTTP는 200 |
+| `GET /health` | 프로세스 상태와 설정 확인(`llm_configured`, `api_key_configured`). DB 연결 확인은 코스 구성 파이프라인이 DB(`ai_call_logs`, `course_outputs`)를 실제로 쓰기 시작할 때(T3-7) 확인 항목으로 추가합니다. 인증 없음. `HEALTH_ALLOWED_HOSTS`에 없는 주소에는 모든 메서드에 404. 하나라도 실패하면 본문 `status`가 `degraded`이고 HTTP는 200 |
 
 ---
 
@@ -211,13 +211,17 @@ async def compose_courses(req: AiCourseRequest) -> AiCourseResponse:
 
 | 항목 | 값 |
 |---|---|
-| 모델 | 설정값 `GEMINI_COMPOSE_MODEL` (기본 `gemini-2.5-flash`) |
-| `thinking_budget` | 0으로 시작, 평가 결과에 따라 512·1024 비교 |
-| 구조화 출력 | `response_mime_type="application/json"`, `response_schema` = 코스 1개 스키마 |
-| `max_output_tokens` | 1,024 (3박 4일 × 5곳 기준으로 측정 후 조정) |
+| 모델 | 설정값 `LLM_COMPOSE_MODEL` (기본 `claude-sonnet-5-5`) |
+| effort | `COMPOSE_EFFORT`=`medium` (`output_config.effort`) |
+| thinking | `COMPOSE_THINKING`=`adaptive`(기본). 응답 시간이 모자라면 `between_tools`(사실상 끔, effort `high` 이하에서만)로 바꿔 비교. Sonnet 5.5는 `{"type": "disabled"}`가 400 |
+| 금지 | 샘플링 인자(`temperature` 등), assistant prefill, forced `tool_choice`(모두 Sonnet 5.5에서 400) |
+| 거절 | `stop_reason == "refusal"`이면 INVALID. `LLM_REFUSAL_FALLBACK`이면 서버 쪽 fallback(`fallbacks: "default"`)으로 다른 모델이 이어받음. fallback이 응답 시간을 늘리는지 측정 |
+| 캐싱 | 고정 시스템 프롬프트에 `cache_control`. `usage.cache_read_input_tokens`로 적중 확인. Sonnet 5.5의 최소 캐시 길이보다 짧으면 캐시되지 않음 |
+| 구조화 출력 | `messages.parse()`(또는 `output_config.format`)로 코스 1개 Pydantic 모델을 검증 |
+| `max_tokens` | 8,000. thinking 토큰이 포함되므로 작게 잡으면 잘림. 실측 후 조정 |
 | 타임아웃 | 호출당 12초. 동시 호출 제한(세마포어) 대기 시간을 포함합니다 |
 | 동시 호출 | 요청당 3개. 세마포어는 프로세스(uvicorn 워커)마다 `LLM_CONCURRENCY`=12개, 워커 2개 합쳐 24개(Spring 실행기 8 × 3) |
-| SDK 자동 동작 | `google-genai`의 자동 재시도와 automatic continuation을 끕니다(18초 한도를 지키기 위해). 재시도 여부는 파이프라인이 정합니다 |
+| SDK 자동 동작 | `max_retries=0`으로 SDK 자동 재시도를 끕니다(18초 한도를 지키기 위해). 재시도 여부는 파이프라인이 정합니다 |
 | 프롬프트 | 고정 부분(역할, 규칙, 출력 형식, 예시)을 앞에, 바뀌는 부분(조건, 후보, 위반 목록)을 뒤에. 암묵적 캐싱 대상 |
 | 재요청 | `violations`가 있으면 "직전 응답이 어긴 규칙" 절로 넣음 |
 
@@ -291,7 +295,7 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | 인증 키 없음·불일치 | 401 `{"code": "UNAUTHORIZED"}`. 서버에 `AI_API_KEY`가 없으면 인증이 필요한 요청(`/v1/*`)은 모두 401. 본문을 읽기 전에 인증을 먼저 확인 | 기본 추천 코스 |
 | 요청 형식 오류 | 422 `{"code": "INVALID_REQUEST"}` | 기본 추천 코스 |
 | 후보가 없음 | 422 `{"code": "NO_CANDIDATES"}` | 기본 추천 코스 (Spring이 먼저 걸러서 정상 흐름에서는 없음) |
-| Gemini 시간 초과·오류·한도 초과로 코스를 다 못 만듦 | 503 `{"code": "LLM_UNAVAILABLE"}` | 기본 추천 코스 |
+| LLM 시간 초과·오류·한도 초과(429·529)·거절로 코스를 다 못 만듦 | 503 `{"code": "LLM_UNAVAILABLE"}` | 기본 추천 코스 |
 | 18초 초과 | 503 `{"code": "DEADLINE"}` | 기본 추천 코스 |
 | 그 밖의 오류 | 500 `{"code": "INTERNAL"}` | 기본 추천 코스 |
 | 없는 경로·허용하지 않는 메서드 | 404 `NOT_FOUND`·405 `METHOD_NOT_ALLOWED`, 같은 `{code, message}` 형식 | – |
@@ -311,8 +315,8 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
    ① 대상: content_type이 ATTRACTION·FESTIVAL, is_deleted = 0
    ② 변경 감지: tour_modified_at, intro_fetched_at, content_details.fetched_at 중 가장 늦은 시각 > 워터마크
                + 원문 해시(source_hash)가 바뀐 것만
-   ③ 설명문·태그·권장 체류 시간 생성 (Gemini Batch API) → place_profiles
-   ④ (개인화·재정렬을 쓸 때) 임베딩 → place_embeddings
+   ③ 설명문·태그·권장 체류 시간 생성 (Claude Message Batches API, 50% 할인) → place_profiles
+   ④ (개인화·재정렬을 쓸 때) KURE-v1로 설명문 임베딩 → place_embeddings
    ⑤ 워터마크 갱신, batch_runs 기록
 ```
 `contents.updated_at`은 동기화 때마다, `intro_fetched_at`은 30일마다 내용이 같아도 갱신됩니다. 그래서 시각은 후보를 고르는 데만 쓰고, 실제로 다시 만들지는 원문 해시로 정합니다. 30일마다 대상 대부분이 후보로 잡히지만, 해시 비교는 DB 조회만 하므로 LLM 비용은 들지 않습니다.
@@ -346,7 +350,7 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | 서버 간 인증 | `Authorization: Bearer {AI_API_KEY}`. 외부 접근 차단은 배포에서 보장합니다: 컨테이너 포트를 `127.0.0.1:8000:8000`으로만 엽니다(T4-1). 앱은 `/health`에만 주소 제한을 둡니다 |
 | API 문서 | `/docs`·`/redoc`·`/openapi.json`은 `DOCS_ENABLED=false`(기본)에서 꺼짐. 로컬 개발에서만 켬 |
 | DB 권한 | `ai` 스키마 전체, `jkymhs`는 콘텐츠 view(또는 콘텐츠 테이블) SELECT만 (DB.md 6) |
-| LLM 계정 | 결제 계정이 연결된 Cloud 프로젝트로만 호출 |
+| LLM 계정 | Anthropic API 조직 계정의 키로만 호출. 키는 환경 변수 |
 | LLM에 보내지 않는 것 | 사용자 식별 정보, 출발지 좌표 |
 | 출발지 좌표 | 메모리에서 거리 계산에만 씀. 저장·로그 금지 |
 | 기록 | 프롬프트·응답 원문은 저장하지 않음. `course_outputs`에는 장소 ID·순서·체류 시간만 |
@@ -373,7 +377,7 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 |---|---|
 | 배포 | Docker 이미지 하나(API와 배치 공용). 115 인스턴스에서 실행, Spring은 `AI_BASE_URL=http://localhost:8000` |
 | 프로세스 | Uvicorn 워커 2개 [제안]. 같은 서버에 Spring, MySQL, Redis가 있으므로 메모리 확인 |
-| Gemini 한도 | 결제 계정의 분당 요청·토큰 한도가 동시 24호출을 감당하는지 확인. 429면 해당 코스 실패로 처리 |
+| LLM 한도 | Anthropic 조직의 사용 등급별 분당 요청·토큰 한도가 동시 24호출을 감당하는지 확인. 429·529면 해당 코스 실패로 처리 |
 | 예산 | 월 예산 80%에 알림 |
 | 추적 | `requestId`를 모든 로그와 `ai_call_logs`에 기록 |
 | 지표 | 단계별 지연, 실패율, 첫 응답 통과율(Spring 재요청 비율), 토큰·비용 |
@@ -387,19 +391,20 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | 키 | 기본값 |
 |---|---|
 | `AI_API_KEY` | (비밀값) |
-| `GEMINI_API_KEY` | (비밀값) |
+| `ANTHROPIC_API_KEY` | (비밀값) |
 | `LOG_LEVEL` | `INFO` |
 | `AI_DB_HOST` / `AI_DB_PORT` / `AI_DB_USER` / `AI_DB_PASSWORD` | `localhost` / 3306 / – / (비밀값) |
 | `AI_DB_NAME` / `JKYMHS_DB_NAME` | `ai` / `jkymhs` |
 | `HEALTH_ALLOWED_HOSTS` | `127.0.0.1,::1` (쉼표 구분, CIDR 허용) |
 | `DOCS_ENABLED` | `false` |
 | `AI_DB_POOL_SIZE` / `AI_DB_MAX_OVERFLOW` | 3 / 2 (워커 2개 × 5 = 계정 최대 연결 10과 같게) |
-| `GEMINI_COMPOSE_MODEL` / `GEMINI_BATCH_MODEL` | `gemini-2.5-flash` |
-| `GEMINI_EMBED_MODEL` | (확인 필요) |
+| `LLM_COMPOSE_MODEL` / `LLM_BATCH_MODEL` | `claude-sonnet-5-5` / `claude-sonnet-5-5` |
+| `COMPOSE_EFFORT` / `BATCH_EFFORT` | `medium` / `medium` |
+| `COMPOSE_THINKING` | `adaptive` (`adaptive`·`between_tools`) |
+| `LLM_REFUSAL_FALLBACK` | `true` |
 | `COMPOSE_DEADLINE_SEC` | 18 |
 | `COMPOSE_CALL_TIMEOUT_SEC` | 12 |
-| `COMPOSE_THINKING_BUDGET` | 0 |
-| `COMPOSE_MAX_OUTPUT_TOKENS` | 1024 |
+| `COMPOSE_MAX_OUTPUT_TOKENS` | 8000 (Claude는 thinking 토큰이 이 한도에 포함) |
 | `LLM_CONCURRENCY` | 12 (프로세스당) |
 | `COURSE_OVERLAP_MAX` | 0.5 |
 | `REASON_MAX_CHARS` | 40 |
@@ -408,7 +413,8 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | `REPAIR_BUDGET_MS` | 150 (코스 하나 보정의 시간 상한) |
 | `PROMPT_COMPOSE_VERSION` | 최신 검증 버전 |
 | `UVICORN_WORKERS` | 2 |
-| `GEMINI_MONTHLY_BUDGET_USD` | (팀 결정) |
+| `LLM_MONTHLY_BUDGET_USD` | (팀 결정) |
+| `EMBED_MODEL` / `EMBED_DIM` | `nlpai-lab/KURE-v1` / 1024 (5단계에서 사용) |
 
 코스 성격 설명, 금지 표현, 기본 문장 템플릿은 코드가 아닌 설정 파일에 둡니다.
 
@@ -426,7 +432,7 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 |---|---|---|
 | 1 | 코스 구성 방식(LLM 중심 / 최적화 엔진 + LLM 이유) | 5.3–5.5 |
 | 2 | 개인화 방식(임베딩 사용 여부), 계약 건의 5 | 7.1 ④, 3.5 |
-| 3 | Gemini 2.5 Flash 호출 가능 여부, 임베딩 모델 ID | 11 |
+| 3 | Anthropic API 키·조직 한도 확인, KURE-v1을 돌릴 서버 메모리(T0-6) | 1.3, 10, 11 |
 | 4 | 계약 건의(3.5) 수용 여부, 특히 4번(시각 계산 방식 공유) | 5.4 |
 | 5 | AI 배치용 view 제공 여부 | 2, DB.md |
 | 6 | 115 인스턴스 배포 확정과 사양(RAM) | 10 |

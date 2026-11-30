@@ -105,20 +105,20 @@ CREATE TABLE place_profiles (
 ```
 실내 여부와 반려동물은 Spring 값(`io_type`, `pet_allowed`)이 기준이라 태그에 넣지 않습니다.
 
-### 3.2 `place_embeddings`: 장소 임베딩 [미결: 결정 3]
+### 3.2 `place_embeddings`: 장소 임베딩 (KURE-v1) [5단계를 할지는 결정 3]
 
 ```sql
 CREATE TABLE place_embeddings (
   content_id   BIGINT       NOT NULL,
   model        VARCHAR(60)  NOT NULL,
-  dim          SMALLINT     NOT NULL,                    -- 기본 768
+  dim          SMALLINT     NOT NULL,                    -- KURE-v1은 1024
   vector       BLOB         NOT NULL,                    -- float32 little-endian
   source_hash  CHAR(64)     NOT NULL,                    -- place_profiles.source_hash와 같으면 재계산 생략
   updated_at   DATETIME(6)  NOT NULL,
   PRIMARY KEY (content_id, model)
 );
 ```
-임베딩 기반 개인화나 후보 재정렬을 하기로 정한 뒤에 만듭니다.
+모델은 KURE-v1(`model` = `nlpai-lab/KURE-v1`, 1024차원, 행당 약 4KB)로 정했습니다. 장소 3만 건이면 약 120MB입니다. 테이블은 임베딩 기반 개인화나 후보 재정렬을 하기로 정한 뒤(결정 3)에 만듭니다.
 
 ### 3.3 `course_outputs`: 코스 구성 결과 요약
 
@@ -150,13 +150,13 @@ CREATE TABLE ai_call_logs (
   course_theme     VARCHAR(20)  NULL,                    -- popular·relaxed·hidden (COMPOSE만)
   model            VARCHAR(60)  NOT NULL,
   prompt_version   VARCHAR(20)  NOT NULL,
-  thinking_budget  INT          NULL,
+  effort           VARCHAR(10)  NULL,                    -- low·medium·high 등
   is_batch         BOOLEAN      NOT NULL DEFAULT FALSE,
   prompt_tokens    INT          NULL,
   output_tokens    INT          NULL,
-  thoughts_tokens  INT          NULL,
-  cached_tokens    INT          NULL,
-  finish_reason    VARCHAR(30)  NULL,
+  cache_creation_tokens INT     NULL,
+  cache_read_tokens INT         NULL,
+  stop_reason      VARCHAR(30)  NULL,                    -- end_turn·max_tokens·refusal 등
   latency_ms       INT          NOT NULL,
   outcome          ENUM('OK','REPAIRED','INVALID','TIMEOUT','RATE_LIMITED','ERROR') NOT NULL,
   violations_json  JSON         NULL,                    -- 추천 이유 대체 수 등
@@ -177,8 +177,8 @@ CREATE TABLE ai_call_daily_stats (
   errors           INT          NOT NULL,
   prompt_tokens    BIGINT       NOT NULL,
   output_tokens    BIGINT       NOT NULL,
-  thoughts_tokens  BIGINT       NOT NULL,
-  cached_tokens    BIGINT       NOT NULL,
+  cache_creation_tokens BIGINT  NOT NULL DEFAULT 0,
+  cache_read_tokens BIGINT      NOT NULL,
   cost_usd         DECIMAL(10,4) NOT NULL,
   latency_p50_ms   INT          NOT NULL,
   latency_p95_ms   INT          NOT NULL,
