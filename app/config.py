@@ -11,6 +11,14 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+# Claude `output_config.effort` 값 (TRD 5.3, 11)
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+# 코스 구성의 thinking 설정. `adaptive`는 모델이 필요한 만큼 생각하고(기본),
+# `between_tools`는 생각을 끈다(Claude Sonnet 5.5 전용, effort `high` 이하에서만 허용).
+ThinkingMode = Literal["adaptive", "between_tools"]
+# `between_tools`를 받지 않는 effort (API가 400을 돌려준다)
+EFFORTS_REQUIRING_THINKING: frozenset[str] = frozenset({"xhigh", "max"})
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -21,19 +29,23 @@ class Settings(BaseSettings):
 
     # 인증·비밀값: 저장소에 넣지 않는다. 기본값은 빈 값.
     ai_api_key: SecretStr = SecretStr("")
-    gemini_api_key: SecretStr = SecretStr("")
+    anthropic_api_key: SecretStr = SecretStr("")
 
-    # Gemini 모델 (TRD 1.3, 11)
-    gemini_compose_model: str = "gemini-2.5-flash"
-    gemini_batch_model: str = "gemini-2.5-flash"
-    gemini_embed_model: str | None = None  # TRD 11: 확인 필요
+    # Claude 모델 (TRD 1.3, 11)
+    llm_compose_model: str = "claude-sonnet-5-5"
+    llm_batch_model: str = "claude-sonnet-5-5"
+    compose_effort: Effort = "medium"
+    batch_effort: Effort = "medium"
+    compose_thinking: ThinkingMode = "adaptive"
+    # 안전 분류기가 거절하면 서버가 다른 모델로 다시 시도한다(`fallbacks: "default"`).
+    llm_refusal_fallback: bool = True
 
     # 코스 구성 (TRD 5.7, 11)
     compose_deadline_sec: float = Field(default=18, gt=0)
     compose_call_timeout_sec: float = Field(default=12, gt=0)
-    compose_thinking_budget: int = Field(default=0, ge=0)
-    compose_max_output_tokens: int = Field(default=1024, gt=0)
-    # 프로세스(uvicorn 워커)당 Gemini 동시 호출 수. 세마포어가 워커마다 따로 있으므로
+    # Claude는 thinking 토큰도 `max_tokens` 안에 센다. 작으면 응답이 잘린다(INVALID).
+    compose_max_output_tokens: int = Field(default=8000, gt=0)
+    # 프로세스(uvicorn 워커)당 LLM 동시 호출 수. 세마포어가 워커마다 따로 있으므로
     # 서버 전체 상한은 UVICORN_WORKERS × LLM_CONCURRENCY (기본 2 × 12 = 24, TRD 5.3).
     llm_concurrency: int = Field(default=12, gt=0)
     course_overlap_max: float = Field(default=0.5, ge=0, le=1)
@@ -50,7 +62,7 @@ class Settings(BaseSettings):
 
     # 운영 (TRD 10, 11)
     uvicorn_workers: int = Field(default=2, gt=0)
-    gemini_monthly_budget_usd: float | None = Field(default=None, ge=0)  # 팀 결정
+    llm_monthly_budget_usd: float | None = Field(default=None, ge=0)  # 팀 결정
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     # API 문서(/docs, /redoc, /openapi.json). 운영에서는 끈다.
     docs_enabled: bool = False
@@ -76,6 +88,11 @@ class Settings(BaseSettings):
     def _check_timeouts(self) -> Self:
         if self.compose_call_timeout_sec >= self.compose_deadline_sec:
             raise ValueError("compose_call_timeout_sec must be less than compose_deadline_sec")
+        if (
+            self.compose_thinking == "between_tools"
+            and self.compose_effort in EFFORTS_REQUIRING_THINKING
+        ):
+            raise ValueError("compose_thinking=between_tools requires compose_effort high or below")
         return self
 
     @field_validator("health_allowed_hosts", mode="before")

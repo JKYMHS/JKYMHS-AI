@@ -6,11 +6,10 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.20.1",
+    "anthropic>=1.17.0,<2",
     "asyncmy>=0.2.18",
     "cryptography>=50.0.2",
     "fastapi>=0.115",
-    "google-genai>=3.6.1",
-    "httpx2>=2.16.2",
     "pydantic>=2.11",
     "pydantic-settings>=2.7",
     "sqlalchemy[asyncio]>=2.0",

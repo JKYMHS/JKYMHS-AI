@@ -1,7 +1,7 @@
-"""실제 Gemini 호출 (키가 있을 때만).
+"""실제 Claude 호출 (키가 있을 때만).
 
-`GEMINI_API_KEY`가 있을 때만 돈다. 모델은 `GEMINI_COMPOSE_MODEL`(설정값)을 쓴다.
-    GEMINI_API_KEY=... uv run pytest tests/llm/test_gemini_live.py -s
+`ANTHROPIC_API_KEY`가 있을 때만 돈다. 모델·effort·thinking은 설정값(`LLM_COMPOSE_MODEL` 등)을 쓴다.
+    ANTHROPIC_API_KEY=... uv run pytest tests/llm/test_claude_live.py -s
 """
 
 import os
@@ -12,10 +12,10 @@ from pydantic import BaseModel
 from app.config import Settings
 from app.db.models import CallOutcome, CallPurpose
 from app.llm.call_log import MemoryCallRecorder
-from app.llm.gemini import GeminiClient
+from app.llm.claude import ClaudeClient
 
 pytestmark = pytest.mark.skipif(
-    not os.environ.get("GEMINI_API_KEY"), reason="GEMINI_API_KEY가 없어 실제 호출을 건너뜀"
+    not os.environ.get("ANTHROPIC_API_KEY"), reason="ANTHROPIC_API_KEY가 없어 실제 호출을 건너뜀"
 )
 
 
@@ -26,18 +26,18 @@ class Answer(BaseModel):
 
 async def test_live_structured_output() -> None:
     recorder = MemoryCallRecorder()
-    client = GeminiClient(Settings(), recorder)
+    settings = Settings()
+    client = ClaudeClient(settings, recorder)
     try:
         result = await client.generate_json(
             purpose=CallPurpose.COMPOSE,
             prompt_version="live-test",
-            system="JSON으로만 답한다.",
+            system="질문에 JSON으로만 답한다.",
             user="대한민국의 수도 이름과 숫자 3을 답하라.",
             schema=Answer,
             request_id=None,
-            timeout_sec=20,
-            thinking_budget=0,
-            max_output_tokens=64,
+            timeout_sec=settings.compose_call_timeout_sec,
+            max_output_tokens=settings.compose_max_output_tokens,
         )
     finally:
         await client.aclose()

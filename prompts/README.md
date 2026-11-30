@@ -14,9 +14,9 @@ LLM 프롬프트를 버전별 파일로 둡니다 ([TRD 5.8](../docs/TRD.md#58-�
 
 ## 내용
 
-- 파일에는 **바뀌지 않는 부분**만 둡니다: 역할, 규칙, 출력 형식 설명, 예시. Gemini 호출의 `system_instruction`으로 보냅니다.
-- 요청마다 바뀌는 부분(조건, 후보 목록, 직전 위반 목록)은 코드가 만들어 사용자 메시지로 뒤에 붙입니다. 고정 부분이 앞에 같은 모양으로 오므로 암묵적 캐싱 대상이 됩니다(TRD 5.3).
-- 출력 JSON 형식은 호출할 때 Pydantic 스키마(`response_schema`)로도 강제합니다. 파일의 형식 설명은 스키마와 어긋나지 않게 씁니다.
+- 파일에는 **바뀌지 않는 부분**만 둡니다: 역할, 규칙, 출력 형식 설명, 예시. LLM 호출의 시스템 프롬프트로 보냅니다.
+- 요청마다 바뀌는 부분(조건, 후보 목록, 직전 위반 목록)은 코드가 만들어 사용자 메시지로 뒤에 붙입니다. 고정 부분이 앞에 같은 모양으로 오므로 프롬프트 캐싱 대상이 됩니다(TRD 5.3). 파일 안에 날짜·요청 ID처럼 매번 바뀌는 값을 넣지 않습니다(캐시가 깨짐).
+- 출력 JSON 형식은 호출할 때 Pydantic 스키마(구조화 출력)로도 강제합니다. 파일의 형식 설명은 스키마와 어긋나지 않게 씁니다.
 - 사용자 식별 정보와 출발지 좌표는 넣지 않습니다(TRD 8).
 
 ## 고칠 때
@@ -32,6 +32,6 @@ from app.config import get_settings
 from app.llm.prompts import get_prompt_loader
 
 prompt = get_prompt_loader().load_configured("compose", get_settings())  # PROMPT_COMPOSE_VERSION
-prompt.text  # system_instruction으로 보낼 내용
+prompt.text  # 시스템 프롬프트로 보낼 내용
 prompt.version  # generate_json(prompt_version=...)에 넘길 값
 ```
