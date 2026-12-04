@@ -45,11 +45,28 @@ AI_DB_HOST=127.0.0.1 AI_DB_PORT=33306 AI_DB_USER=root AI_DB_PASSWORD=test uv run
 docker stop ai-mysql
 ```
 
-## Docker
+## 서버 배포 (Docker Compose)
+
+처음 한 번:
 
 ```sh
-docker build -t jkymhs-ai .
-docker run --rm -p 127.0.0.1:8000:8000 --env-file .env jkymhs-ai
+./scripts/init_env.sh                                    # 물어보는 값을 넣으면 .env가 생김
+docker compose build
+docker compose run --rm ai-server alembic upgrade head   # ai 스키마 테이블 생성
+docker compose up -d
+docker compose ps                                        # healthy면 정상
 ```
 
-워커 수는 `UVICORN_WORKERS`(기본 2)로 정합니다. 마이그레이션은 같은 이미지로 돌립니다: `docker run --rm --env-file .env jkymhs-ai alembic upgrade head`.
+새 버전 배포:
+
+```sh
+git pull
+docker compose build
+docker compose run --rm ai-server alembic upgrade head   # 새 마이그레이션이 없으면 아무 일도 하지 않음
+docker compose up -d
+```
+
+- 설정을 바꾸려면 `.env`를 고치고 `docker compose up -d`를 다시 실행합니다.
+- 로그는 `docker compose logs -f`로 봅니다.
+- 포트 8000은 `AI_BIND_ADDR`(기본 `127.0.0.1`)에만 열립니다. Spring이 다른 서버에 있으면 이 서버의 내부 IP를 넣습니다.
+- 워커 수는 `UVICORN_WORKERS`(기본 2)로 정합니다.
