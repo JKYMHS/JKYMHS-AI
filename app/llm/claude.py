@@ -31,6 +31,7 @@ from functools import cache
 from typing import Any
 
 import anthropic
+from anthropic.types import Message
 from anthropic.types.beta import BetaMessage
 from pydantic import BaseModel, ValidationError
 
@@ -149,7 +150,7 @@ class ClaudeClient:
                 async with asyncio.timeout(timeout_sec), self._semaphore:
                     call_started = time.perf_counter()
                     response = await self._create(**params)
-                outcome, value, error = _parse(response, schema)
+                outcome, value, error = parse_response(response, schema)
             except TimeoutError:
                 outcome, error = CallOutcome.TIMEOUT, f"timeout after {timeout_sec}s"
             except anthropic.APITimeoutError as exc:
@@ -234,7 +235,7 @@ class ClaudeClient:
             "messages": [{"role": "user", "content": user}],
             "output_config": {
                 "effort": effort,
-                "format": {"type": "json_schema", "schema": _json_schema(schema)},
+                "format": {"type": "json_schema", "schema": json_schema(schema)},
             },
             "thinking": {"type": thinking},
             # SDK의 HTTP 타임아웃도 같은 값으로 둔다 (asyncio 타임아웃이 먼저 끊는 것이 보통).
@@ -262,14 +263,15 @@ class ClaudeClient:
 
 
 @cache
-def _json_schema(schema: type[BaseModel]) -> dict[str, Any]:
+def json_schema(schema: type[BaseModel]) -> dict[str, Any]:
     """구조화 출력이 받는 형태로 바꾼 JSON 스키마 (모델마다 한 번만 만든다)."""
     return anthropic.transform_schema(schema)
 
 
-def _parse[T: BaseModel](
-    response: BetaMessage, schema: type[T]
+def parse_response[T: BaseModel](
+    response: Message | BetaMessage, schema: type[T]
 ) -> tuple[CallOutcome, T | None, str | None]:
+    """응답을 판정하고 `schema`로 검증한다. 사유에는 원문을 담지 않는다."""
     stop = response.stop_reason
     if stop == "refusal":
         return CallOutcome.INVALID, None, f"refusal: {_refusal_category(response) or 'unknown'}"
@@ -289,7 +291,7 @@ def _status_error(exc: anthropic.APIStatusError) -> str:
     return f"{exc.status_code} {exc.type or 'unknown'}"
 
 
-def _refusal_category(response: BetaMessage) -> str | None:
+def _refusal_category(response: Message | BetaMessage) -> str | None:
     if response.stop_reason != "refusal" or response.stop_details is None:
         return None
     return response.stop_details.category
