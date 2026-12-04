@@ -63,7 +63,7 @@ def test_defaults_match_trd(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s.llm_batch_model == "claude-sonnet-5-5"
     assert s.compose_effort == "medium"
     assert s.batch_effort == "medium"
-    assert s.compose_thinking == "adaptive"
+    assert s.compose_thinking == "between_tools"
     assert s.llm_refusal_fallback is True
     assert s.compose_deadline_sec == 18
     assert s.compose_call_timeout_sec == 12
@@ -184,4 +184,4 @@ def test_env_example_loads_as_is(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(key, raising=False)
     s = Settings(_env_file=Path(__file__).resolve().parents[1] / ".env.example")
     assert s.llm_monthly_budget_usd is None
-    assert s.prompt_compose_version is None
+    assert s.prompt_compose_version == "1"

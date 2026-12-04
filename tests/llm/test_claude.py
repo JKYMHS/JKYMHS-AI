@@ -101,7 +101,7 @@ async def test_request_shape_for_compose() -> None:
     assert fmt["type"] == "json_schema"
     assert set(fmt["schema"]["required"]) == {"title", "days"}
     assert fmt["schema"]["additionalProperties"] is False
-    assert call["thinking"] == {"type": "adaptive"}
+    assert call["thinking"] == {"type": "between_tools"}
     assert call["timeout"] == 5
     # 거절 시 서버 쪽 대체 모델 (기본 켬)
     assert call["betas"] == [FALLBACK_BETA]
@@ -126,9 +126,9 @@ async def test_request_never_sends_sampling_prefill_or_forced_tools() -> None:
 @pytest.mark.parametrize(
     ("overrides", "effort", "thinking"),
     [
-        ({}, "medium", "adaptive"),
-        ({"compose_effort": "low"}, "low", "adaptive"),
-        ({"compose_effort": "xhigh"}, "xhigh", "adaptive"),
+        ({}, "medium", "between_tools"),
+        ({"compose_thinking": "adaptive", "compose_effort": "low"}, "low", "adaptive"),
+        ({"compose_thinking": "adaptive", "compose_effort": "xhigh"}, "xhigh", "adaptive"),
         ({"compose_thinking": "between_tools"}, "medium", "between_tools"),
         ({"compose_thinking": "between_tools", "compose_effort": "high"}, "high", "between_tools"),
     ],

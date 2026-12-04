@@ -81,7 +81,7 @@ async def test_wire_request() -> None:
     assert body["model"] == "claude-sonnet-5-5"
     assert body["max_tokens"] == 8000
     assert body["fallbacks"] == "default"
-    assert body["thinking"] == {"type": "adaptive"}
+    assert body["thinking"] == {"type": "between_tools"}
     assert body["output_config"]["effort"] == "medium"
     assert body["output_config"]["format"]["type"] == "json_schema"
     assert body["system"][0]["cache_control"] == {"type": "ephemeral"}

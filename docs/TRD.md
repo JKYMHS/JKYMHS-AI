@@ -177,7 +177,7 @@ AI 서버의 자체 점검(5.4)은 이 규칙을 그대로 따릅니다.
 
 | API | 용도 |
 |---|---|
-| `GET /health` | 프로세스 상태와 설정 확인(`llm_configured`, `api_key_configured`). DB 연결 확인은 코스 구성 파이프라인이 DB(`ai_call_logs`, `course_outputs`)를 실제로 쓰기 시작할 때(T3-7) 확인 항목으로 추가합니다. 인증 없음. `HEALTH_ALLOWED_HOSTS`에 없는 주소에는 모든 메서드에 404. 하나라도 실패하면 본문 `status`가 `degraded`이고 HTTP는 200 |
+| `GET /health` | 프로세스 상태와 설정 확인(`llm_configured`, `api_key_configured`). `AI_DB_USER`가 있으면 DB 연결(`db`)도 확인합니다. 인증 없음. `HEALTH_ALLOWED_HOSTS`에 없는 주소에는 모든 메서드에 404. 하나라도 실패하면 본문 `status`가 `degraded`이고 HTTP는 200 |
 
 ---
 
@@ -203,6 +203,7 @@ async def compose_courses(req: AiCourseRequest) -> AiCourseResponse:
 ```
 
 ### 5.2 보강 정보 (`enrich`)
+아직 구현하지 않았습니다. 장소 보강(T2-2)보다 코스 구성을 먼저 만들기로 해서(2026-12-04), 지금은 요청의 이름·분류·실내 여부만 씁니다.
 - `ai.place_profiles`를 `contentId` 목록으로 한 번에 조회합니다(최대 41건).
 - 보강 정보가 없는 장소는 요청의 이름·분류·실내 여부만 씁니다.
 - 결과는 프로세스 메모리에 캐시합니다(배치가 끝나면 무효화).
@@ -213,7 +214,7 @@ async def compose_courses(req: AiCourseRequest) -> AiCourseResponse:
 |---|---|
 | 모델 | 설정값 `LLM_COMPOSE_MODEL` (기본 `claude-sonnet-5-5`) |
 | effort | `COMPOSE_EFFORT`=`medium` (`output_config.effort`) |
-| thinking | `COMPOSE_THINKING`=`adaptive`(기본). 응답 시간이 모자라면 `between_tools`(사실상 끔, effort `high` 이하에서만)로 바꿔 비교. Sonnet 5.5는 `{"type": "disabled"}`가 400 |
+| thinking | `COMPOSE_THINKING`=`between_tools`(기본, 사실상 끔. effort `high` 이하에서만). 2026-12-04 측정: `adaptive`는 3–4일 코스가 12초를 넘겨 모두 실패, effort `low`로 낮춰도 실패, `between_tools`+`medium`은 8건 모두 성공(최대 7.2초). Sonnet 5.5는 `{"type": "disabled"}`가 400 |
 | 금지 | 샘플링 인자(`temperature` 등), assistant prefill, forced `tool_choice`(모두 Sonnet 5.5에서 400) |
 | 거절 | `stop_reason == "refusal"`이면 INVALID. `LLM_REFUSAL_FALLBACK`이면 서버 쪽 fallback(`fallbacks: "default"`)으로 다른 모델이 이어받음. fallback이 응답 시간을 늘리는지 측정 |
 | 캐싱 | 고정 시스템 프롬프트에 `cache_control`. `usage.cache_read_input_tokens`로 적중 확인. Sonnet 5.5의 최소 캐시 길이보다 짧으면 캐시되지 않음 |
@@ -227,10 +228,11 @@ async def compose_courses(req: AiCourseRequest) -> AiCourseResponse:
 
 **후보 입력 형식** (토큰을 줄이기 위해 한 줄씩)
 ```
-id|이름|분류|실내|영업|쉬는요일|축제기간|필수|태그|권장체류|출발지순위|묶음
-126508|국립민속박물관|박물관|INDOOR|09:00-18:00(입장17:00)|MON|-|N|교육적,어린이체험|60-120|3|A
+id|이름|분류|실내외|영업|방문가능일|필수|출발지순위|묶음
+126508|국립민속박물관|박물관|실내|09:00-18:00(입장 17:00까지)|1,3|N|3|A1
 ```
-- 좌표 대신 **서버가 미리 계산한 거리 정보**를 넣습니다: 출발지에서 가까운 순위, 가까운 장소끼리 묶은 묶음 기호. LLM이 직접 거리를 계산하지 않게 합니다.
+- 쉬는 요일과 축제 기간은 **방문할 수 있는 일차**로, 좌표는 **출발지에서 가까운 순위와 묶음 기호**(글자 = 지역, 숫자까지 같으면 2km 안)로 미리 계산해 넣습니다. LLM이 날짜와 거리를 계산하지 않게 합니다.
+- 태그와 권장 체류 시간 칸은 장소 보강(T2-2)이 끝나면 더합니다.
 - 사용자 ID, 출발지 좌표는 넣지 않습니다.
 
 **코스 1개 출력 스키마**
@@ -267,7 +269,7 @@ id|이름|분류|실내|영업|쉬는요일|축제기간|필수|태그|권장체
 ### 5.6 추천 이유 검사 (`sanitize_reasons`)
 - 추천 이유가 비었거나 `REASON_MAX_CHARS`(40자)를 넘거나 금지 표현(`config/reason_rules.json`: 가격·금액, 할인, 무료·공짜, 주차, 예약, 영업시간·시각, 휴관, 최상급 표현 등)이 있으면 그 장소만 기본 문장("{분류} · {동행}에게 추천")으로 바꿉니다.
 - 코스 제목은 `TITLE_MAX_CHARS`(20자), 요약은 `SUMMARY_MAX_CHARS`(60자)로 같은 검사를 합니다. Spring은 지금 요약(`summary`)을 쓰지 않습니다(`PlannedCourse`에 제목과 일차만 남김).
-- 바꾼 수는 `ai_call_logs.violations_json`에 남깁니다.
+- 바꾼 수는 로그(`courses composed`의 `reasons_replaced`)에 남깁니다.
 
 ### 5.7 시간 예산
 
@@ -299,6 +301,8 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | 18초 초과 | 503 `{"code": "DEADLINE"}` | 기본 추천 코스 |
 | 그 밖의 오류 | 500 `{"code": "INTERNAL"}` | 기본 추천 코스 |
 | 없는 경로·허용하지 않는 메서드 | 404 `NOT_FOUND`·405 `METHOD_NOT_ALLOWED`, 같은 `{code, message}` 형식 | – |
+
+`ANTHROPIC_API_KEY`가 없으면 LLM 없이 가까운 순으로 코스를 만듭니다(로컬 개발·연동 확인용).
 
 오류 본문에 내부 정보를 넣지 않습니다. 모든 요청의 `requestId`를 로그로 남깁니다.
 
@@ -401,7 +405,7 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | `AI_DB_POOL_SIZE` / `AI_DB_MAX_OVERFLOW` | 3 / 2 (워커 2개 × 5 = 계정 최대 연결 10과 같게) |
 | `LLM_COMPOSE_MODEL` / `LLM_BATCH_MODEL` | `claude-sonnet-5-5` / `claude-sonnet-5-5` |
 | `COMPOSE_EFFORT` / `BATCH_EFFORT` | `medium` / `medium` |
-| `COMPOSE_THINKING` | `adaptive` (`adaptive`·`between_tools`) |
+| `COMPOSE_THINKING` | `between_tools` (`adaptive`·`between_tools`) |
 | `LLM_REFUSAL_FALLBACK` | `true` |
 | `COMPOSE_DEADLINE_SEC` | 18 |
 | `COMPOSE_CALL_TIMEOUT_SEC` | 12 |
@@ -412,7 +416,7 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | `TITLE_MAX_CHARS` / `SUMMARY_MAX_CHARS` | 20 / 60 |
 | `REPAIR_MIN_STAY_MIN` | 30 (보정 때 체류 시간 하한) |
 | `REPAIR_BUDGET_MS` | 150 (코스 하나 보정의 시간 상한) |
-| `PROMPT_COMPOSE_VERSION` | 최신 검증 버전 |
+| `PROMPT_COMPOSE_VERSION` | `1` (최신 검증 버전) |
 | `UVICORN_WORKERS` | 2 |
 | `LLM_MONTHLY_BUDGET_USD` | (팀 결정) |
 | `EMBED_MODEL` / `EMBED_DIM` | `nlpai-lab/KURE-v1` / 1024 (5단계에서 사용) |

@@ -1,7 +1,7 @@
 """코스 구성 (TRD 5).
 
-`compose(request)` 하나가 라우터와의 경계다. 지금은 LLM 없는 임시 구현(`nearest`, T1-4)이고,
-LLM 구현(T3-7)은 이 함수의 안쪽만 바꾼다.
+`ANTHROPIC_API_KEY`가 있으면 `pipeline.LlmComposer`가 코스를 짠다. 키가 없으면(로컬 개발 등)
+아래 `compose`가 LLM 없이 가까운 순으로 짠다.
 """
 
 from app.compose.nearest import load_texts, plan

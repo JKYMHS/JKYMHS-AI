@@ -14,6 +14,7 @@ from app.rules.course_rules import (
     ViolationKind,
     check_course,
     course_timeline,
+    day_starts,
     validate,
 )
 
@@ -28,5 +29,6 @@ __all__ = [
     "ViolationKind",
     "check_course",
     "course_timeline",
+    "day_starts",
     "validate",
 ]

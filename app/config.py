@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     llm_batch_model: str = "claude-sonnet-5-5"
     compose_effort: Effort = "medium"
     batch_effort: Effort = "medium"
-    compose_thinking: ThinkingMode = "adaptive"
+    compose_thinking: ThinkingMode = "between_tools"
     # 안전 분류기가 거절하면 서버가 다른 모델로 다시 시도한다(`fallbacks: "default"`).
     llm_refusal_fallback: bool = True
 
@@ -53,7 +53,7 @@ class Settings(BaseSettings):
     reason_max_chars: int = Field(default=40, gt=0)
     summary_max_chars: int = Field(default=60, gt=0)  # 코스 요약 길이 한도 (TRD 5.6)
     title_max_chars: int = Field(default=20, gt=0)  # 코스 제목 길이 한도 (TRD 5.6)
-    prompt_compose_version: str | None = None  # TRD 11: 최신 검증 버전 (프롬프트 작업에서 정함)
+    prompt_compose_version: str | None = "1"  # `prompts/compose.v{버전}.txt` (TRD 5.8)
     # 자체 점검·보정(TRD 5.4)에서 체류 시간을 줄일 때의 하한(분).
     # Spring은 30–300분 밖의 체류 시간을 90분으로 바꾸므로 30 아래로는 내리지 않는다.
     repair_min_stay_min: int = Field(default=30, ge=30, le=300)

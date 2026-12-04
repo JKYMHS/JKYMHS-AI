@@ -44,6 +44,7 @@ __all__ = [
     "ViolationKind",
     "check_course",
     "course_timeline",
+    "day_starts",
     "validate",
 ]
 
@@ -384,6 +385,12 @@ def course_timeline(request: AiCourseRequest, course: Course) -> list[DayTimelin
         if places:
             previous_last = (places[-1].lat, places[-1].lng)
     return timelines
+
+
+def day_starts(request: AiCourseRequest) -> list[time]:
+    """일차별 시작 시각 (첫날은 `startTime`, 그다음 날부터는 `timeOfDay`)."""
+    context = _context(request)
+    return [context.day_start(number) for number in range(1, context.days + 1)]
 
 
 def validate(request: AiCourseRequest, response: AiCourseResponse) -> list[str]:
