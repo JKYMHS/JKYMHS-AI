@@ -1,0 +1,23 @@
+# 서버 배포용. 설정은 `.env`에서 읽는다 (`scripts/init_env.sh`로 만든다).
+name: jkymhs-ai
+
+services:
+  ai-server:
+    build: .
+    image: jkymhs-ai
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      # Spring이 호출하는 내부 주소에만 연다. 인터넷에 열린 주소를 넣지 않는다 (TRD 8).
+      - "${AI_BIND_ADDR:-127.0.0.1}:8000:8000"
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

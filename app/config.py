@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
+        env_ignore_empty=True,  # `KEY=`처럼 비워 둔 값은 기본값으로 본다
         extra="ignore",
     )
 

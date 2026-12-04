@@ -174,3 +174,14 @@ def test_between_tools_needs_effort_high_or_below(
     # adaptive면 받는다
     monkeypatch.setenv("COMPOSE_THINKING", "adaptive")
     assert Settings(_env_file=None).compose_effort == effort
+
+
+def test_env_example_loads_as_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`.env.example`을 그대로 복사해도 앱이 뜬다. 비워 둔 값은 기본값이 된다."""
+    from pathlib import Path
+
+    for key in TRD_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    s = Settings(_env_file=Path(__file__).resolve().parents[1] / ".env.example")
+    assert s.llm_monthly_budget_usd is None
+    assert s.prompt_compose_version is None

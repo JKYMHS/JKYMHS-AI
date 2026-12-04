@@ -290,11 +290,11 @@ ALTER TABLE jkymhs.contents ADD INDEX idx_ai_changed (tour_modified_at);
 ## 6. 권한 [건의]
 
 ```sql
-CREATE USER 'ai_server'@'localhost' IDENTIFIED BY '***';
-GRANT ALL PRIVILEGES ON ai.* TO 'ai_server'@'localhost';
-GRANT SELECT ON jkymhs.ai_content_source TO 'ai_server'@'localhost';
+CREATE USER 'ai_server'@'<AI 서버 내부 IP>' IDENTIFIED BY '***';
+GRANT ALL PRIVILEGES ON ai.* TO 'ai_server'@'<AI 서버 내부 IP>';
+GRANT SELECT ON jkymhs.ai_content_source TO 'ai_server'@'<AI 서버 내부 IP>';
 -- view가 생기기 전 임시:
 -- GRANT SELECT ON jkymhs.contents, jkymhs.content_details, jkymhs.tour_classifications, jkymhs.regions ...
-ALTER USER 'ai_server'@'localhost' WITH MAX_USER_CONNECTIONS 10;
+ALTER USER 'ai_server'@'<AI 서버 내부 IP>' WITH MAX_USER_CONNECTIONS 10;
 ```
-AI 서버가 같은 인스턴스(115)에 있다는 전제입니다. 다른 서버에 두면 호스트를 바꿉니다. `ai` 스키마 마이그레이션은 AI 저장소의 Alembic으로 관리하고, `alembic_version` 테이블도 `ai` 스키마에 둡니다.
+AI 서버는 MySQL과 다른 컨테이너에 있어 내부망 IP로 접속합니다. MySQL은 `bind-address`에 내부망 IP를 더하고, 방화벽에서 3306을 AI 서버 IP에만 엽니다. `ai` 스키마 마이그레이션은 AI 저장소의 Alembic으로 관리하고, `alembic_version` 테이블도 `ai` 스키마에 둡니다.

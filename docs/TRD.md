@@ -19,8 +19,8 @@
 ### 1.1 전체 구조
 
 ```
-                         115 인스턴스 (한 대)
-┌──────┐ HTTPS ┌──────────────────────────────────────────────┐  localhost   ┌───────────────────────────┐
+                 115 컨테이너 (Spring·MySQL·Redis)                              AI 서버 전용 컨테이너
+┌──────┐ HTTPS ┌──────────────────────────────────────────────┐  내부망      ┌───────────────────────────┐
 │  FE  │──────▶│ Spring Boot 4.1.1 (Java 21)                    │─────────────▶│ AI 서버 (FastAPI)           │
 │      │◀ poll─│ 접수·횟수 → 후보 → [AI 호출] → 검증·재요청       │  POST        │ POST /v1/courses           │
 └──────┘       │ → 기본 코스 → 시각·경로·식사 → Redis 결과 24h    │  /v1/courses │ 보강 정보 조회 → Claude      │
@@ -50,7 +50,7 @@
 | LLM | 코스 구성: Claude Sonnet 5.5(`claude-sonnet-5-5`), effort `medium`. 장소 설명문 배치: 같은 모델·effort. 모델 ID와 effort는 설정값 | [확정 2026-12-01] Gemini에서 변경 |
 | 임베딩 | **KURE-v1**(`nlpai-lab/KURE-v1`, MIT, BGE-M3를 한국어로 추가 학습, 5.68억 파라미터, 1024차원)을 115 서버에서 직접 실행. API 비용 없음, 데이터가 외부로 나가지 않음. Anthropic은 임베딩 모델을 제공하지 않음. 메모리 약 2.2GB(fp32), 경량화(int8 ONNX)하면 약 0.6–1GB(추정, 실측 필요). 서버 메모리가 부족하면 장소 임베딩은 개발 PC에서 만들어 넣고 서버는 요청마다 조건 문장만 임베딩 | 모델 [확정 2026-12-01]. 5단계를 할지는 결정 3 |
 | DB | SQLAlchemy 2.x(async) + `asyncmy`, 마이그레이션 Alembic(`ai` 스키마만) | [제안] |
-| 배포 | Docker, 115 인스턴스 안. Spring이 localhost로 호출 | [제안] Spring 담당과 확정 필요 |
+| 배포 | Docker Compose, Spring·MySQL과 분리한 전용 컨테이너. Spring이 내부망 IP로 호출 | [확정 2026-12-04] |
 
 ---
 
@@ -72,7 +72,7 @@ DB 설계의 기준은 [`DB.md`](DB.md)입니다. 요약:
 
 | 항목 | 값 | 출처 |
 |---|---|---|
-| 주소 | `{AI_BASE_URL}/v1/courses` (예: `http://localhost:8000`) | `HttpAiCourseClient` |
+| 주소 | `{AI_BASE_URL}/v1/courses` (예: `http://<AI 서버 내부 IP>:8000`) | `HttpAiCourseClient` |
 | 인증 | `Authorization: Bearer {AI_API_KEY}`. 키가 다르면 401 | `HttpAiCourseClient` |
 | 형식 | `application/json` 요청·응답. 시각 `"HH:mm"`, 날짜 `"YYYY-MM-DD"` | `AiCourseRequest` |
 | Spring 대기 한도 | 20초(`ai.timeout`). 넘으면 기본 추천 코스 | `application.yml` |
@@ -347,7 +347,7 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 
 | 항목 | 규칙 |
 |---|---|
-| 서버 간 인증 | `Authorization: Bearer {AI_API_KEY}`. 외부 접근 차단은 배포에서 보장합니다: 컨테이너 포트를 `127.0.0.1:8000:8000`으로만 엽니다(T4-1). 앱은 `/health`에만 주소 제한을 둡니다 |
+| 서버 간 인증 | `Authorization: Bearer {AI_API_KEY}`. 외부 접근 차단은 배포에서 보장합니다: 포트 8000을 내부망 주소(`AI_BIND_ADDR`)에만 엽니다. 앱은 `/health`에만 주소 제한을 둡니다 |
 | API 문서 | `/docs`·`/redoc`·`/openapi.json`은 `DOCS_ENABLED=false`(기본)에서 꺼짐. 로컬 개발에서만 켬 |
 | DB 권한 | `ai` 스키마 전체, `jkymhs`는 콘텐츠 view(또는 콘텐츠 테이블) SELECT만 (DB.md 6) |
 | LLM 계정 | Anthropic API 조직 계정의 키로만 호출. 키는 환경 변수 |
@@ -375,8 +375,8 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 
 | 항목 | 내용 |
 |---|---|
-| 배포 | Docker 이미지 하나(API와 배치 공용). 115 인스턴스에서 실행, Spring은 `AI_BASE_URL=http://localhost:8000` |
-| 프로세스 | Uvicorn 워커 2개 [제안]. 같은 서버에 Spring, MySQL, Redis가 있으므로 메모리 확인 |
+| 배포 | Docker 이미지 하나(API와 배치 공용)를 `compose.yaml`로 실행. Spring·MySQL과 다른 전용 컨테이너(2코어, 메모리 2GB, 디스크 10GB)이며 AI 서버 메모리 한도는 1GB. Spring은 `AI_BASE_URL=http://<AI 서버 내부 IP>:8000`. 절차는 README |
+| 프로세스 | Uvicorn 워커 2개 [제안] |
 | LLM 한도 | Anthropic 조직의 사용 등급별 분당 요청·토큰 한도가 동시 24호출을 감당하는지 확인. 429·529면 해당 코스 실패로 처리 |
 | 예산 | 월 예산 80%에 알림 |
 | 추적 | `requestId`를 모든 로그와 `ai_call_logs`에 기록 |
@@ -395,6 +395,7 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | `LOG_LEVEL` | `INFO` |
 | `AI_DB_HOST` / `AI_DB_PORT` / `AI_DB_USER` / `AI_DB_PASSWORD` | `localhost` / 3306 / – / (비밀값) |
 | `AI_DB_NAME` / `JKYMHS_DB_NAME` | `ai` / `jkymhs` |
+| `AI_BIND_ADDR` | `127.0.0.1`. `compose.yaml`이 포트 8000을 여는 주소. 서버에서는 내부망 IP |
 | `HEALTH_ALLOWED_HOSTS` | `127.0.0.1,::1` (쉼표 구분, CIDR 허용) |
 | `DOCS_ENABLED` | `false` |
 | `AI_DB_POOL_SIZE` / `AI_DB_MAX_OVERFLOW` | 3 / 2 (워커 2개 × 5 = 계정 최대 연결 10과 같게) |
@@ -435,6 +436,6 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | 3 | Anthropic API 키·조직 한도 확인, KURE-v1을 돌릴 서버 메모리(T0-6) | 1.3, 10, 11 |
 | 4 | 계약 건의(3.5) 수용 여부, 특히 4번(시각 계산 방식 공유) | 5.4 |
 | 5 | AI 배치용 view 제공 여부 | 2, DB.md |
-| 6 | 115 인스턴스 배포 확정과 사양(RAM) | 10 |
+| 6 | (해결 2026-12-04) 배포 위치와 사양: 전용 컨테이너 | 10 |
 | 7 | 상세 정보 수집 범위 | 7.2 |
 | 8 | LLM 월 예산 | 10 |
