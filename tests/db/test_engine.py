@@ -70,11 +70,12 @@ def test_session_factory_keeps_objects_after_commit() -> None:
         engine.sync_engine.dispose()
 
 
-def test_default_pool_fits_max_user_connections() -> None:
+def test_default_pool_leaves_room_for_batches() -> None:
     s = _settings()
-    assert (s.ai_db_pool_size, s.ai_db_max_overflow) == (3, 2)
+    assert (s.ai_db_pool_size, s.ai_db_max_overflow) == (3, 1)
     per_worker = s.ai_db_pool_size + s.ai_db_max_overflow
-    assert s.uvicorn_workers * per_worker <= MAX_USER_CONNECTIONS
+    # API 서버가 다 써도 매일 작업(연결 1개)과 다른 배치가 접속할 수 있어야 한다.
+    assert MAX_USER_CONNECTIONS - s.uvicorn_workers * per_worker >= 2
 
 
 def test_engine_uses_pool_settings() -> None:
@@ -101,7 +102,7 @@ def test_engine_default_pool() -> None:
     try:
         pool = _pool(engine)
         assert pool.size() == 3
-        assert pool._max_overflow == 2
+        assert pool._max_overflow == 1
         assert pool._pre_ping is True
         assert pool._recycle == 3600
     finally:

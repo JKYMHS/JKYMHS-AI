@@ -21,3 +21,19 @@ services:
       options:
         max-size: 10m
         max-file: "3"
+
+  # 매일 04:00 KST에 호출 집계, 90일 지난 기록 삭제, 알림 (TRD 10). 한 번 실행:
+  #   docker compose run --rm daily python -m app.batch.daily
+  daily:
+    image: jkymhs-ai # ai-server가 빌드한 이미지를 같이 쓴다
+    pull_policy: never
+    restart: unless-stopped
+    init: true # 종료 신호를 받게 한다
+    env_file: .env
+    command: ["python", "-m", "app.batch.daily", "--loop"]
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
