@@ -33,7 +33,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         recorder = NullCallRecorder() if sessions is None else SqlCallRecorder(sessions)
         client = ClaudeClient(settings, recorder)
         prompt = get_prompt_loader().load_configured("compose", settings)
-        composer = LlmComposer(settings, client, prompt)
+        composer = LlmComposer(settings, client, prompt, sessions)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:

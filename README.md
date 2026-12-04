@@ -70,3 +70,14 @@ docker compose up -d
 - 로그는 `docker compose logs -f`로 봅니다.
 - 포트 8000은 `AI_BIND_ADDR`(기본 `127.0.0.1`)에만 열립니다. Spring이 다른 서버에 있으면 이 서버의 내부 IP를 넣습니다.
 - 워커 수는 `UVICORN_WORKERS`(기본 2)로 정합니다.
+
+## 배치와 평가
+
+서버에서는 `docker compose run --rm ai-server`를 앞에 붙입니다. 콘텐츠 테이블 SELECT 권한이 필요합니다([`docs/DB.md`](docs/DB.md) 6장).
+
+```sh
+python -m app.batch.profiles --region 종로구 --dry-run   # 대상 수와 예상 비용만
+python -m app.batch.profiles --region 종로구             # 장소 설명 만들기 (비용 발생)
+python -m app.eval.courses --requests 20 --dry-run       # Claude 없이 확인
+python -m app.eval.courses --requests 20                 # 코스 품질 측정 (비용 발생)
+```
