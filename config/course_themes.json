@@ -5,6 +5,7 @@
     {
       "key": "popular",
       "description": "인기·대표 명소 위주",
+      "guide": "추천 점수가 높은(목록 위쪽) 대표 장소를 중심으로 고릅니다.",
       "title": "인기 명소 코스",
       "summary": "대표 명소를 중심으로 둘러보는 코스",
       "rankWeight": 1.0,
@@ -13,6 +14,7 @@
     {
       "key": "relaxed",
       "description": "이동이 짧은 여유로운 동선",
+      "guide": "하루를 한 묶음 안에서 보내듯 이동을 가장 짧게 하고, 한곳에 오래 머무릅니다.",
       "title": "여유로운 동선 코스",
       "summary": "가까운 장소끼리 묶어 이동을 줄인 코스",
       "rankWeight": 0.2,
@@ -21,6 +23,7 @@
     {
       "key": "hidden",
       "description": "취향 분류와 덜 알려진 장소 위주",
+      "guide": "목록 가운데와 아래쪽의 덜 알려진 장소를 중심으로 고릅니다. 목록 맨 위의 장소는 필수가 아니면 피합니다.",
       "title": "숨은 명소 코스",
       "summary": "덜 알려진 장소를 골라 담은 코스",
       "rankWeight": -1.0,
@@ -30,6 +33,7 @@
   "extraTheme": {
     "key": "extra",
     "description": "코스가 themes보다 많을 때. {n}은 코스 번호(1부터)",
+    "guide": "가까운 장소를 차례로 둘러봅니다.",
     "title": "추천 코스 {n}",
     "summary": "가까운 장소를 차례로 둘러보는 코스",
     "rankWeight": 0.0,

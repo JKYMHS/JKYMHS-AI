@@ -22,6 +22,8 @@ class _ConfigModel(BaseModel):
 class CourseTheme(_ConfigModel):
     key: str = Field(min_length=1)
     description: str
+    guide: str = Field(min_length=1)
+    """LLM에 주는 장소 고르는 방법 (`prompts/compose`의 `<course_style>`)."""
     title: str = Field(min_length=1)
     """기본 제목. `{n}`은 코스 번호(1부터)."""
     summary: str = Field(min_length=1)
