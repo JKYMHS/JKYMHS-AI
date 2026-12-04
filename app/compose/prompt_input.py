@@ -5,15 +5,18 @@
 
 - 방문가능일: 쉬는 요일과 축제 기간을 반영한 일차. 꼭 포함 장소는 이 검사에서 빠지므로(TRD 3.4)
   여는 날이 없으면 모든 날로 둔다. 꼭 포함이 아니고 여는 날도 없는 후보는 보내지 않는다.
+- 취향: 사용자가 좋아하는 분류(`profile.topCategories`)의 장소. 체류·설명: 장소 보강 정보.
 - 출발지순위·묶음: 좌표 대신 넣는 거리 정보. 출발지 좌표와 사용자 정보는 넣지 않는다 (TRD 8).
 """
 
 import math
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import timedelta
+from types import MappingProxyType
 
 from app.compose.nearest import is_open_on
+from app.compose.place_info import PlaceInfo
 from app.compose.themes import CourseTheme
 from app.contract import AiCourseRequest, Candidate
 from app.rules import day_starts
@@ -34,15 +37,20 @@ NEAR_KM = 2.0
 """묶음 기호의 숫자까지 같은 장소 사이의 최대 거리 (프롬프트에도 적혀 있다)."""
 _KM_PER_DEGREE = 111.2
 
-_HEADER = "id|이름|분류|실내외|영업|방문가능일|필수|출발지순위|묶음"
+_HEADER = "id|이름|분류|실내외|영업|방문가능일|필수|출발지순위|묶음|취향|체류|설명"
 _COURSE_PREFIX = re.compile(r"^코스 (\d+): ")
 
 
-def build_user_prompt(request: AiCourseRequest, theme: CourseTheme, course_number: int) -> str:
-    """`course_number`번째(1부터) 코스를 만드는 사용자 메시지."""
+def build_user_prompt(
+    request: AiCourseRequest,
+    theme: CourseTheme,
+    course_number: int,
+    info: Mapping[int, PlaceInfo] = MappingProxyType({}),
+) -> str:
+    """`course_number`번째(1부터) 코스를 만드는 사용자 메시지. `info`는 장소 보강 정보."""
     parts = [
         f"<trip>\n{_trip(request)}\n</trip>",
-        f"<candidates>\n{_candidates(request)}\n</candidates>",
+        f"<candidates>\n{_candidates(request, info)}\n</candidates>",
         f"<course_style>\n{theme.description}. {theme.guide}\n</course_style>",
     ]
     problems = _problems(request.violations, course_number)
@@ -72,7 +80,7 @@ def _trip(request: AiCourseRequest) -> str:
     return "\n".join(lines)
 
 
-def _candidates(request: AiCourseRequest) -> str:
+def _candidates(request: AiCourseRequest, info: Mapping[int, PlaceInfo]) -> str:
     c = request.conditions
     dates = [c.start_date + timedelta(days=i) for i in range(c.days())]
     rows: list[tuple[Candidate, list[int]]] = []
@@ -90,8 +98,10 @@ def _candidates(request: AiCourseRequest) -> str:
     places = [candidate for candidate, _ in rows]
     ranks = _origin_ranks(request, places)
     groups = group_labels(places, max(2 * len(dates), 4))
+    liked = {c.lcls2 for c in request.profile.top_categories if c.score > 0}
     lines = [_HEADER]
     for (p, days), rank, group in zip(rows, ranks, groups, strict=True):
+        known = info.get(p.content_id, PlaceInfo())
         fields = [
             str(p.content_id),
             _clean(p.name),
@@ -102,6 +112,9 @@ def _candidates(request: AiCourseRequest) -> str:
             "Y" if p.required else "N",
             rank,
             group,
+            "Y" if known.lcls2 in liked else "-",
+            "-" if known.stay is None else f"{known.stay[0]}-{known.stay[1]}",
+            _clean(known.description or "-"),
         ]
         lines.append("|".join(fields))
     return "\n".join(lines)

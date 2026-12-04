@@ -43,7 +43,9 @@ MySQL 인스턴스 하나 (115)
 | `tour_classifications` (315행) | `code`, `name` | 분류 이름 |
 | `regions` (284행) | `id`, `name` | 시·군·구 이름 |
 
-**변경 감지**: `GREATEST(tour_modified_at, intro_fetched_at, content_details.fetched_at)`로 후보를 고르고, **원문 해시(`source_hash`)가 바뀐 것만** 다시 만듭니다. `contents.updated_at`은 동기화 때마다, `intro_fetched_at`은 30일마다 내용이 같아도 갱신되므로 시각만으로는 변경을 알 수 없습니다.
+**변경 감지**: 원문과 프롬프트 버전의 해시(`source_hash`)가 바뀐 것만 다시 만듭니다.
+
+**평가 도구**(`app.eval.courses`, TRD 9)는 `contents`의 좌표, 지역, 영업시간, 쉬는 요일, 축제 기간·시각과 `regions.parent_id`도 읽습니다. 요청 처리 중에는 쓰지 않습니다.
 
 **알아 둘 점** (Spring 답변 기준)
 - `contents.id`는 TourAPI `contentid` 그대로입니다(자동 증가 아님). `content_images`는 상세를 갱신할 때 지우고 다시 넣어 id가 바뀝니다. AI는 이 테이블을 쓰지 않습니다.
@@ -104,6 +106,15 @@ CREATE TABLE place_profiles (
 }
 ```
 실내 여부와 반려동물은 Spring 값(`io_type`, `pet_allowed`)이 기준이라 태그에 넣지 않습니다.
+
+**`place_categories`**: 관광지·축제 전체의 중분류 사본입니다. 소개글이 없는 장소도 담아, 사용자가 좋아하는 분류를 코스에 반영할 때 씁니다.
+```sql
+CREATE TABLE place_categories (
+  content_id  BIGINT      NOT NULL PRIMARY KEY,
+  lcls2       VARCHAR(6)  NULL,
+  updated_at  DATETIME(6) NOT NULL
+);
+```
 
 ### 3.2 `place_embeddings`: 장소 임베딩 (KURE-v1) [5단계를 할지는 결정 3]
 
@@ -189,6 +200,8 @@ CREATE TABLE ai_call_daily_stats (
 매일 새벽 전날 분을 집계합니다. 계속 보관합니다.
 
 ### 3.6 `batch_watermarks`: 배치 진행 위치
+
+장소 보강 배치는 해시 비교만 하므로 지금은 쓰지 않습니다.
 
 ```sql
 CREATE TABLE batch_watermarks (
@@ -294,7 +307,10 @@ CREATE USER 'ai_server'@'<AI 서버 내부 IP>' IDENTIFIED BY '***';
 GRANT ALL PRIVILEGES ON ai.* TO 'ai_server'@'<AI 서버 내부 IP>';
 GRANT SELECT ON jkymhs.ai_content_source TO 'ai_server'@'<AI 서버 내부 IP>';
 -- view가 생기기 전 임시:
--- GRANT SELECT ON jkymhs.contents, jkymhs.content_details, jkymhs.tour_classifications, jkymhs.regions ...
+GRANT SELECT ON jkymhs.contents TO 'ai_server'@'<AI 서버 내부 IP>';
+GRANT SELECT ON jkymhs.content_details TO 'ai_server'@'<AI 서버 내부 IP>';
+GRANT SELECT ON jkymhs.tour_classifications TO 'ai_server'@'<AI 서버 내부 IP>';
+GRANT SELECT ON jkymhs.regions TO 'ai_server'@'<AI 서버 내부 IP>';
 ALTER USER 'ai_server'@'<AI 서버 내부 IP>' WITH MAX_USER_CONNECTIONS 10;
 ```
 AI 서버는 MySQL과 다른 컨테이너에 있어 내부망 IP로 접속합니다. MySQL은 `bind-address`에 내부망 IP를 더하고, 방화벽에서 3306을 AI 서버 IP에만 엽니다. `ai` 스키마 마이그레이션은 AI 저장소의 Alembic으로 관리하고, `alembic_version` 테이블도 `ai` 스키마에 둡니다.

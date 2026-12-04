@@ -203,10 +203,9 @@ async def compose_courses(req: AiCourseRequest) -> AiCourseResponse:
 ```
 
 ### 5.2 보강 정보 (`enrich`)
-아직 구현하지 않았습니다. 장소 보강(T2-2)보다 코스 구성을 먼저 만들기로 해서(2026-12-04), 지금은 요청의 이름·분류·실내 여부만 씁니다.
-- `ai.place_profiles`를 `contentId` 목록으로 한 번에 조회합니다(최대 41건).
-- 보강 정보가 없는 장소는 요청의 이름·분류·실내 여부만 씁니다.
-- 결과는 프로세스 메모리에 캐시합니다(배치가 끝나면 무효화).
+- `ai.place_categories`(분류 코드)와 `ai.place_profiles`(설명, 체류 시간)를 `contentId` 목록으로 한 번에 조회합니다(최대 41건, 상한 0.5초). 읽지 못하면 보강 정보 없이 코스를 짭니다.
+- 설명이 있는 장소의 추천 이유는 설명에 있는 사실로, 없는 장소는 이름·분류·실내 여부와 여행 조건만으로 씁니다.
+- `profile.topCategories`(점수가 양수인 것)에 드는 분류의 장소에 `취향 = Y`를 표시합니다.
 
 ### 5.3 LLM 호출 (`compose_one`)
 
@@ -228,11 +227,10 @@ async def compose_courses(req: AiCourseRequest) -> AiCourseResponse:
 
 **후보 입력 형식** (토큰을 줄이기 위해 한 줄씩)
 ```
-id|이름|분류|실내외|영업|방문가능일|필수|출발지순위|묶음
-126508|국립민속박물관|박물관|실내|09:00-18:00(입장 17:00까지)|1,3|N|3|A1
+id|이름|분류|실내외|영업|방문가능일|필수|출발지순위|묶음|취향|체류|설명
+126508|국립민속박물관|박물관|실내|09:00-18:00(입장 17:00까지)|1,3|N|3|A1|Y|40-70|맷돌 돌리기 체험을 할 수 있다.
 ```
 - 쉬는 요일과 축제 기간은 **방문할 수 있는 일차**로, 좌표는 **출발지에서 가까운 순위와 묶음 기호**(글자 = 지역, 숫자까지 같으면 2km 안)로 미리 계산해 넣습니다. LLM이 날짜와 거리를 계산하지 않게 합니다.
-- 태그와 권장 체류 시간 칸은 장소 보강(T2-2)이 끝나면 더합니다.
 - 사용자 ID, 출발지 좌표는 넣지 않습니다.
 
 **코스 1개 출력 스키마**
@@ -312,29 +310,19 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 
 ### 7.1 흐름
 
-```
-[Spring] TourAPI 동기화 (TOUR_SYNC, 소개 정보 30일마다 재수신)
-            │
-[AI] 매일 새벽, batch_watermarks 이후로 바뀐 콘텐츠만
-   ① 대상: content_type이 ATTRACTION·FESTIVAL, is_deleted = 0
-   ② 변경 감지: tour_modified_at, intro_fetched_at, content_details.fetched_at 중 가장 늦은 시각 > 워터마크
-               + 원문 해시(source_hash)가 바뀐 것만
-   ③ 설명문·태그·권장 체류 시간 생성 (Claude Message Batches API, 50% 할인) → place_profiles
-   ④ (개인화·재정렬을 쓸 때) KURE-v1로 설명문 임베딩 → place_embeddings
-   ⑤ 워터마크 갱신, batch_runs 기록
-```
-`contents.updated_at`은 동기화 때마다, `intro_fetched_at`은 30일마다 내용이 같아도 갱신됩니다. 그래서 시각은 후보를 고르는 데만 쓰고, 실제로 다시 만들지는 원문 해시로 정합니다. 30일마다 대상 대부분이 후보로 잡히지만, 해시 비교는 DB 조회만 하므로 LLM 비용은 들지 않습니다.
+`python -m app.batch.profiles [--region 종로구] [--limit N] [--dry-run | --categories-only]`
 
-### 7.2 설명문 형식
-```
-[장소] {이름} / {시·군·구} / {대분류} > {소분류}
-[분위기] ...  [활동] ...
-[적합 동행] ...
-[실내] 예|아니오|혼합  [소요] N–M시간
-```
-- 원문: 이름, 분류(`lcls1`–`lcls3`, `tour_classifications.name`), `io_type`, `pet_allowed`, `content_details.overview`, `fee`, `age_limit`, `event_program`.
+1. 콘텐츠 테이블에서 관광지·축제를 읽고 `lcls2`를 `place_categories`에 복사합니다(소개글이 없는 장소도 포함).
+2. **소개글(`overview`)이 있고 삭제되지 않은 장소만** 설명을 만듭니다. 소개글이 없으면 지어낼 위험만 있어 만들지 않습니다.
+3. 원문과 프롬프트 버전의 해시(`source_hash`)가 같으면 다시 만들지 않습니다. 3만 행 규모라 시각 워터마크로 좁히지 않습니다.
+4. Claude Message Batches API(50% 할인)로 500곳씩 만들고, 묶음마다 `place_profiles`와 `ai_call_logs`에 저장합니다.
+5. `batch_runs`에 실행 기록을 남깁니다. 실패한 장소는 다음 실행에서 다시 처리합니다. 묶음을 기다리다 프로세스가 죽으면 그 묶음은 다시 보냅니다(비용이 한 번 더 듦).
+
+### 7.2 설명문
+- 소개글에 있는 사실만 담은 200자 안팎의 글, 태그(DB.md 3.1), 짧게·보통 머무는 시간.
+- 가격·영업시간·예약·주차처럼 바뀌는 정보와 "최고의" 같은 평가는 넣지 않습니다.
 - 원문은 프롬프트의 데이터 영역(`<source>` … `</source>`)에만 넣고, 그 안의 지시는 따르지 않게 합니다.
-- 근거가 없는 항목은 "정보 없음". 개요가 없으면 이름과 분류만으로 짧게 만듭니다.
+- 2026-12-04 시험 5곳: 모두 성공(1분), 지어낸 내용과 지시문 주입 없음.
 
 ### 7.3 운영
 
@@ -372,6 +360,8 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | 지표 | 첫 응답 검증 통과율, 보정 비율, 코스 사이 겹침, 추천 이유 대체율, p50·p95 응답 시간, 토큰 |
 | 회귀 | 프롬프트·모델·설정을 바꿀 때마다 같은 평가셋으로 비교 |
 | 부하 | 동시 8건(Spring 실행기 최대)에서 p95 |
+
+**평가 실행**: `python -m app.eval.courses --requests 20 [--dry-run] [--seed N]`. 운영 DB의 장소로 Spring과 같은 조건·순서의 요청을 만들어 채점합니다. 사용자 데이터를 읽지 않으므로 인기·취향·여행 스타일 점수는 빠집니다. 통과율의 분모에는 생성 실패를 넣고, Spring이 AI를 부르지 않는 요청과 후보가 모자란 요청은 뺍니다.
 
 ---
 
@@ -416,7 +406,8 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | `TITLE_MAX_CHARS` / `SUMMARY_MAX_CHARS` | 20 / 60 |
 | `REPAIR_MIN_STAY_MIN` | 30 (보정 때 체류 시간 하한) |
 | `REPAIR_BUDGET_MS` | 150 (코스 하나 보정의 시간 상한) |
-| `PROMPT_COMPOSE_VERSION` | `1` (최신 검증 버전) |
+| `PROMPT_COMPOSE_VERSION` | `2` (최신 검증 버전) |
+| `PROMPT_PROFILE_VERSION` | `1` |
 | `UVICORN_WORKERS` | 2 |
 | `LLM_MONTHLY_BUDGET_USD` | (팀 결정) |
 | `EMBED_MODEL` / `EMBED_DIM` | `nlpai-lab/KURE-v1` / 1024 (5단계에서 사용) |
