@@ -26,4 +26,5 @@ RUN useradd --system --uid 10001 --no-create-home appuser
 USER appuser
 
 EXPOSE 8000
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-2}"]
+# --http h11: Spring(Java HttpClient)은 HTTP/2 전환(h2c)을 요청하는데, 기본값 httptools는 이때 본문을 잃어 422가 된다.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --http h11 --workers ${UVICORN_WORKERS:-2}"]

@@ -376,7 +376,7 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | 항목 | 내용 |
 |---|---|
 | 배포 | Docker 이미지 하나(API와 배치 공용)를 `compose.yaml`로 실행. Spring·MySQL과 다른 전용 컨테이너(2코어, 메모리 2GB, 디스크 10GB)이며 AI 서버 메모리 한도는 1GB. Spring은 `AI_BASE_URL=http://<AI 서버 내부 IP>:8000`. 절차는 README |
-| 프로세스 | Uvicorn 워커 2개 [제안] |
+| 프로세스 | Uvicorn 워커 2개 [제안]. `--http h11`로 실행: 기본값(httptools)은 Spring의 HTTP/2 전환 요청에서 본문을 잃어 422가 됨 |
 | LLM 한도 | Anthropic 조직의 사용 등급별 분당 요청·토큰 한도가 동시 24호출을 감당하는지 확인. 429·529면 해당 코스 실패로 처리 |
 | 예산 | 월 예산 80%에 알림 |
 | 추적 | `requestId`를 모든 로그와 `ai_call_logs`에 기록 |

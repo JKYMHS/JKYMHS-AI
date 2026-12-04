@@ -9,7 +9,7 @@
 ```sh
 uv sync                      # 의존성 설치 (.venv)
 cp .env.example .env         # 설정값 채우기 (비밀값은 커밋하지 않음)
-uv run uvicorn app.main:app --reload --port 8000
+uv run uvicorn app.main:app --reload --port 8000 --http h11   # h11: Spring 호출에 필요
 # http://localhost:8000/docs
 ```
 
