@@ -10,7 +10,7 @@
 
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import timedelta
 
 from app.compose.nearest import is_open_on
@@ -29,6 +29,10 @@ _CHILD_AGES = {"INFANT": "영유아", "ELEMENTARY": "초등학생", "TEEN": "청
 _PACES = {"relaxed": "여유롭게", "packed": "알차게"}
 _IO = {"INDOOR": "실내", "OUTDOOR": "실외", "MIXED": "실내외"}
 _WEEKDAYS = "월화수목금토일"
+
+NEAR_KM = 2.0
+"""묶음 기호의 숫자까지 같은 장소 사이의 최대 거리 (프롬프트에도 적혀 있다)."""
+_KM_PER_DEGREE = 111.2
 
 _HEADER = "id|이름|분류|실내외|영업|방문가능일|필수|출발지순위|묶음"
 _COURSE_PREFIX = re.compile(r"^코스 (\d+): ")
@@ -132,15 +136,37 @@ def _origin_ranks(request: AiCourseRequest, places: Sequence[Candidate]) -> list
 
 
 def group_labels(places: Sequence[Candidate], count: int) -> list[str]:
-    """가까운 장소끼리 최대 `count`개로 묶은 기호(A, B, …).
+    """지역 기호와 가까운 곳 번호(A1, A2, B1, …).
 
-    가장 먼 두 장소의 거리가 가장 작게 느는 묶음끼리 합친다(complete linkage). 묶음 하나가
-    길게 늘어지지 않고, 외딴 장소는 따로 남는다.
+    글자는 장소를 최대 `count`개 지역으로 나눈 것이라 지역의 크기가 여행지마다 다르다.
+    숫자까지 같으면 서로 `NEAR_KM` 안이다.
     """
-    groups = [[i] for i in range(len(places))]
-    far = [[_distance(a.lat, a.lng, b.lat, b.lng) for b in places] for a in places]
-    while len(groups) > count:
-        _, x, y = min((far[x][y], x, y) for y in range(len(groups)) for x in range(y))
+    labels = [""] * len(places)
+    areas = _cluster(places, range(len(places)), max_groups=count)
+    for letter, area in enumerate(areas):
+        for number, near in enumerate(_cluster(places, area, max_km=NEAR_KM), start=1):
+            for i in near:
+                labels[i] = f"{chr(ord('A') + letter)}{number}"
+    return labels
+
+
+def _cluster(
+    places: Sequence[Candidate],
+    members: Iterable[int],
+    *,
+    max_groups: int = 1,
+    max_km: float = math.inf,
+) -> list[list[int]]:
+    """가까운 묶음끼리 합친다(complete linkage). 묶음 안의 가장 먼 거리가 기준이다.
+
+    묶음이 `max_groups`개가 되거나, 합치면 `max_km`를 넘을 때 멈춘다.
+    """
+    groups = [[i] for i in members]
+    far = [[_distance_km(places[a[0]], places[b[0]]) for b in groups] for a in groups]
+    while len(groups) > max_groups:
+        km, x, y = min((far[x][y], x, y) for y in range(len(groups)) for x in range(y))
+        if km > max_km:
+            break
         groups[x] += groups.pop(y)
         merged = far.pop(y)
         far[x] = [max(a, b) for a, b in zip(far[x], merged, strict=True)]
@@ -148,11 +174,11 @@ def group_labels(places: Sequence[Candidate], count: int) -> list[str]:
             del row[y]
         for k, row in enumerate(far):
             row[x] = far[x][k]
-    labels = [""] * len(places)
-    for g, members in enumerate(sorted(groups, key=min)):
-        for i in members:
-            labels[i] = chr(ord("A") + g)
-    return labels
+    return sorted(groups, key=min)
+
+
+def _distance_km(a: Candidate, b: Candidate) -> float:
+    return _KM_PER_DEGREE * _distance(a.lat, a.lng, b.lat, b.lng)
 
 
 def _distance(lat1: float, lng1: float, lat2: float, lng2: float) -> float:

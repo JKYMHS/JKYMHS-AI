@@ -138,4 +138,6 @@ def test_group_labels_keep_near_places_together() -> None:
         return Candidate(content_id=i, name="x", lat=lat, lng=127.0, required=False)
 
     places = [at(1, 37.0), at(2, 37.5), at(3, 37.001), at(4, 37.501), at(5, 38.0)]
-    assert group_labels(places, 3) == ["A", "B", "A", "B", "C"]
+    assert group_labels(places, 3) == ["A1", "B1", "A1", "B1", "C1"]
+    # 지역은 같아도 2km를 넘으면 숫자가 다르다
+    assert group_labels(places, 1) == ["A1", "A2", "A1", "A2", "A3"]

@@ -1,77 +1,77 @@
-"""실제 Claude로 코스를 만들어 시간·토큰·규칙 통과를 본다 (비용이 든다).
+"""실제 Claude로 코스를 만들어 품질과 속도를 잰다 (비용이 든다).
 
-    uv run python scripts/live_compose.py [요청 수]
+    uv run python scripts/live_compose.py quality [지역 ...]   # 지역마다 일정 2종
+    uv run python scripts/live_compose.py load [동시 요청 수] [횟수]   # 서버에 동시 요청
 
-`.env`의 `ANTHROPIC_API_KEY`를 쓴다. 요청 하나에 Claude를 3번 부른다.
-장소는 서울 도심의 실제 이름에 대략의 좌표·영업시간을 붙인 시험용 자료다.
+`.env`의 `ANTHROPIC_API_KEY`를 쓴다. 요청 하나에 Claude를 3번 부르고,
+`quality`는 추천 이유 채점에 1번 더 부른다.
+장소 자료는 `scripts/live_places.txt`다.
 """
 
 import asyncio
+import math
+import os
 import statistics
+import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import httpx
+from pydantic import BaseModel
 
-from app.compose.pipeline import ComposeError, LlmComposer  # noqa: E402
+ROOT = Path(__file__).resolve().parents[1]
+LOAD_PORT = 18200
+sys.path.insert(0, str(ROOT))
+
+from app.compose.pipeline import ComposeError, ComposeResult, LlmComposer  # noqa: E402
 from app.config import get_settings  # noqa: E402
-from app.contract import AiCourseRequest  # noqa: E402
-from app.llm import ClaudeClient, MemoryCallRecorder, get_prompt_loader  # noqa: E402
+from app.contract import AiCourseRequest, AiCourseResponse, Candidate  # noqa: E402
+from app.db.models import CallPurpose  # noqa: E402
+from app.llm import (  # noqa: E402
+    ClaudeClient,
+    LlmClient,
+    MemoryCallRecorder,
+    get_prompt_loader,
+)
 
-# 이름, 분류, 실내외, 위도, 경도, 영업, 쉬는 요일
-PLACES = """
-경복궁|궁|OUTDOOR|37.5796|126.9770|09:00-17:00|TUE
-북촌한옥마을|전통마을|OUTDOOR|37.5826|126.9836||
-창덕궁|궁|OUTDOOR|37.5794|126.9910|09:00-17:30|MON
-인사동 문화의거리|거리|OUTDOOR|37.5740|126.9857||
-국립민속박물관|박물관|INDOOR|37.5817|126.9790|09:00-18:00|
-광화문광장|광장|OUTDOOR|37.5724|126.9769||
-청계천|하천|OUTDOOR|37.5691|126.9787||
-국립현대미술관 서울|미술관|INDOOR|37.5787|126.9802|10:00-18:00|
-N서울타워|전망대|MIXED|37.5512|126.9882|10:00-22:00|
-덕수궁|궁|OUTDOOR|37.5658|126.9752|09:00-20:00|MON
-종묘|유적지|OUTDOOR|37.5746|126.9941|09:00-17:30|TUE
-창경궁|궁|OUTDOOR|37.5788|126.9949|09:00-20:00|MON
-서울역사박물관|박물관|INDOOR|37.5705|126.9706|09:00-18:00|MON
-남산골한옥마을|전통마을|OUTDOOR|37.5593|126.9945|09:00-20:00|MON
-동대문디자인플라자|전시관|MIXED|37.5665|127.0092|10:00-20:00|
-낙산공원|공원|OUTDOOR|37.5806|127.0076||
-광장시장|시장|INDOOR|37.5701|126.9996|09:00-22:00|
-조계사|사찰|OUTDOOR|37.5739|126.9817||
-탑골공원|공원|OUTDOOR|37.5713|126.9883|09:00-18:00|
-국립고궁박물관|박물관|INDOOR|37.5766|126.9750|10:00-18:00|
-통인시장|시장|INDOOR|37.5807|126.9699|10:00-18:00|
-서대문형무소역사관|박물관|MIXED|37.5743|126.9562|09:30-17:00|MON
-윤동주문학관|문학관|INDOOR|37.5925|126.9665|10:00-18:00|MON
-환기미술관|미술관|INDOOR|37.5960|126.9630|10:00-18:00|MON
-석파정 서울미술관|미술관|MIXED|37.5935|126.9610|10:00-18:00|MON,TUE
-마로니에공원|공원|OUTDOOR|37.5804|127.0027||
-혜화문|유적지|OUTDOOR|37.5880|127.0040||
-이화벽화마을|마을|OUTDOOR|37.5790|127.0070||
-숭례문|유적지|OUTDOOR|37.5600|126.9753|09:00-18:00|MON
-남대문시장|시장|MIXED|37.5592|126.9777|09:00-18:00|SUN
-"""
-
-CASES: list[dict[str, Any]] = [
-    {"companion": "couple", "pace": "relaxed", "days": 1, "places": (2, 3)},
-    {"companion": "kids", "pace": "relaxed", "days": 2, "places": (1, 2)},
-    {"companion": "friends", "pace": "packed", "days": 3, "places": (4, 5)},
-    {"companion": "parents", "pace": "relaxed", "days": 4, "places": (2, 3)},
+# 동행, 페이스, 일수, 하루 장소 수 (Spring `RecommendationWorker`와 같은 값)
+CASES: list[tuple[str, str, int, tuple[int, int]]] = [
+    ("couple", "relaxed", 1, (2, 3)),
+    ("friends", "packed", 3, (4, 5)),
+    ("kids", "relaxed", 2, (1, 2)),
+    ("parents", "relaxed", 4, (2, 3)),
+    ("alone", "packed", 2, (4, 5)),
+    ("kids", "packed", 1, (3, 4)),
 ]
 
 
-def make_request(number: int) -> AiCourseRequest:
-    case = CASES[number % len(CASES)]
-    kids = case["companion"] == "kids"
-    candidates = []
-    for i, line in enumerate(PLACES.strip().splitlines()):
-        name, category, io, lat, lng, hours, rest = line.split("|")
+@dataclass
+class Region:
+    name: str
+    origin: tuple[float, float]
+    places: list[dict[str, Any]]
+
+
+def load_regions() -> dict[str, Region]:
+    regions: dict[str, Region] = {}
+    region: Region | None = None
+    for line in (ROOT / "scripts/live_places.txt").read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("["):
+            name, lat, lng = line.strip("[]").split("|")
+            region = regions[name] = Region(name, (float(lat), float(lng)), [])
+            continue
+        assert region is not None
+        name, category, io, lat, lng, hours, rest, *event = line.split("|")
         opens, _, closes = hours.partition("-")
-        candidates.append(
+        start, _, end = (event[0] if event else "").partition("~")
+        region.places.append(
             {
-                "contentId": 126000 + i,
+                "contentId": 126000 + len(regions) * 100 + len(region.places),
                 "name": name,
                 "lat": float(lat),
                 "lng": float(lng),
@@ -80,28 +80,40 @@ def make_request(number: int) -> AiCourseRequest:
                 "openTime": opens or None,
                 "closeTime": closes or None,
                 "restDays": [d for d in rest.split(",") if d],
-                "required": i == 4,
+                "eventStartDate": start or None,
+                "eventEndDate": end or None,
+                "required": False,
             }
         )
+    return regions
+
+
+def make_request(region: Region, case: int, number: int) -> AiCourseRequest:
+    companion, pace, days, (low, high) = CASES[case % len(CASES)]
+    kids = companion == "kids"
+    candidates = [
+        {**place, "required": i == case % len(region.places)}
+        for i, place in enumerate(region.places)
+    ]
     return AiCourseRequest.model_validate(
         {
             "requestId": 900000 + number,
             "conditions": {
                 "startDate": "2026-12-19",  # 토요일
-                "endDate": f"2026-12-{18 + case['days']}",
+                "endDate": f"2026-12-{18 + days}",
                 "startTime": "10:00",
-                "companion": case["companion"],
+                "companion": companion,
                 "childAgeGroup": "ELEMENTARY" if kids else None,
-                "pace": case["pace"],
+                "pace": pace,
                 "indoor": kids,
                 "timeOfDay": "morning",
-                "origin": {"lat": 37.5547, "lng": 126.9707},
+                "origin": {"lat": region.origin[0], "lng": region.origin[1]},
             },
             "profile": {"topCategories": []},
             "candidates": candidates,
             "rules": {
                 "courses": 3,
-                "placesPerDay": {"min": case["places"][0], "max": case["places"][1]},
+                "placesPerDay": {"min": low, "max": high},
                 "lunch": "11:30-13:30",
                 "dinner": "17:30-19:30",
                 "noPlaceAfter": "20:00" if kids else None,
@@ -110,56 +122,199 @@ def make_request(number: int) -> AiCourseRequest:
     )
 
 
-async def main(count: int) -> None:
+# --- 추천 이유 채점 -------------------------------------------------------------
+
+
+class Finding(BaseModel):
+    number: int
+    problem: str
+
+
+class Judgement(BaseModel):
+    unsupported: list[Finding]
+
+
+JUDGE_PROMPT = """여행 앱의 추천 이유가 주어진 자료만으로 쓸 수 있는 문장인지 검사합니다.
+
+각 줄은 "번호. 장소 이름 | 분류 | 실내외 | 앞 장소와의 직선 거리 | 추천 이유"입니다.
+
+근거가 있는 내용: 이름이나 분류에서 누구나 알 수 있는 것(박물관이면 전시 관람, 해수욕장이면 바다, \
+궁이면 궁궐 산책), 실내외, 앞 장소와의 거리, 여행 조건(동행, 일정).
+근거가 없는 내용: 그 장소를 따로 알아야 쓸 수 있는 특징(건축 양식, 특정 전시물, 풍경, 역사, \
+먹거리, 분위기), 거리나 실내외와 맞지 않는 설명. 5km가 넘는데 가깝다고 하면 맞지 않는 설명입니다.
+
+근거가 없는 줄만 unsupported에 번호와 문제를 짧게 적습니다. 없으면 빈 목록입니다."""
+
+
+def _km(a: Candidate, b: Candidate) -> float:
+    dy = (a.lat - b.lat) * 111.2
+    dx = (a.lng - b.lng) * 111.2 * math.cos(math.radians(a.lat))
+    return math.hypot(dx, dy)
+
+
+def _gap(request: AiCourseRequest, previous: Candidate | None, place: Candidate) -> str:
+    if previous is not None:
+        return f"{_km(previous, place):.1f}km"
+    origin = request.conditions.origin
+    assert origin is not None
+    start = place.model_copy(update={"lat": origin.lat, "lng": origin.lng})
+    return f"출발지에서 {_km(start, place):.1f}km"
+
+
+async def judge(
+    client: LlmClient, request: AiCourseRequest, response: AiCourseResponse
+) -> tuple[list[str], int] | None:
+    """(근거 없는 추천 이유, 전체 추천 이유 수). 채점에 실패하면 `None`."""
+    by_id = {c.content_id: c for c in request.candidates}
+    lines: list[str] = []
+    for course in response.courses:
+        for day in course.days:
+            previous: Candidate | None = None
+            for item in day.items:
+                place = by_id[item.content_id]
+                gap = _gap(request, previous, place)
+                lines.append(
+                    f"{len(lines) + 1}. {place.name} | {place.category} | {place.io} | {gap}"
+                    f" | {item.reason}"
+                )
+                previous = place
+    result = await client.generate_json(
+        purpose=CallPurpose.PROFILE,
+        prompt_version="judge",
+        system=JUDGE_PROMPT,
+        user=f"동행: {request.conditions.companion}\n" + "\n".join(lines),
+        schema=Judgement,
+        request_id=None,
+        timeout_sec=120,
+        max_output_tokens=16000,
+    )
+    if result.value is None:
+        print(f"  채점 실패: {result.error}")
+        return None
+    numbers = {f.number: f.problem for f in result.value.unsupported}
+    bad = [f"{lines[n - 1]}  ← {p}" for n, p in numbers.items() if 1 <= n <= len(lines)]
+    return bad, len(lines)
+
+
+# --- 품질 ----------------------------------------------------------------------
+
+
+def show(request: AiCourseRequest, result: ComposeResult) -> None:
+    names = {c.content_id: c.name for c in request.candidates}
+    for course in result.response.courses:
+        print(f"  ■ {course.title}: {course.summary}")
+        for day in course.days:
+            places = " → ".join(f"{names[i.content_id]}({i.stay_minutes}분)" for i in day.items)
+            print(f"    {day.day_number}일차 {places}")
+
+
+async def quality(names: list[str]) -> None:
     settings = get_settings()
-    if not settings.anthropic_api_key.get_secret_value():
-        sys.exit("ANTHROPIC_API_KEY가 없습니다 (.env).")
     recorder = MemoryCallRecorder()
     client = ClaudeClient(settings, recorder)
-    composer = LlmComposer(
-        settings, client, get_prompt_loader().load_configured("compose", settings)
-    )
+    prompt = get_prompt_loader().load_configured("compose", settings)
+    composer = LlmComposer(settings, client, prompt)
+    regions = load_regions()
     times: list[float] = []
-    failed = 0
-    for n in range(count):
-        request = make_request(n)
-        names = {c.content_id: c.name for c in request.candidates}
-        first_call = len(recorder.entries)
-        started = time.perf_counter()
-        try:
-            result = await composer.compose(request)
-        except ComposeError as exc:
-            failed += 1
-            print(f"\n[{n + 1}] 실패 {exc.code} ({time.perf_counter() - started:.1f}초)")
-        else:
+    total = failed = before = remaining = reasons = unsupported = 0
+    for r, name in enumerate(names or regions):
+        for k in range(2):
+            request = make_request(regions[name], 2 * r + k, total)
+            total += 1
+            started = time.perf_counter()
+            c = request.conditions
+            label = f"[{name}] {c.companion} {c.pace} {c.days()}일"
+            try:
+                result = await composer.compose(request)
+            except ComposeError as exc:
+                failed += 1
+                print(f"\n{label} 실패 {exc.code} {time.perf_counter() - started:.1f}초")
+                continue
             times.append(time.perf_counter() - started)
+            before += len(result.violations)
+            remaining += len(result.remaining)
             print(
-                f"\n[{n + 1}] {request.conditions.companion} {request.conditions.days()}일"
-                f" {times[-1]:.1f}초, 보정 전 위반 {len(result.violations)},"
-                f" 남은 위반 {len(result.remaining)}, 겹침 {result.overlap_max:.2f},"
-                f" 바꾼 문장 {result.reasons_replaced}"
+                f"\n{label} {times[-1]:.1f}초, 위반 {len(result.violations)}→"
+                f"{len(result.remaining)}, 겹침 {result.overlap_max:.2f}"
             )
-            for violation in result.violations:
-                print(f"    - {violation}")
-            for course in result.response.courses:
-                print(f"  ■ {course.title}: {course.summary}")
-                for day in course.days:
-                    for item in day.items:
-                        print(
-                            f"    {day.day_number}일차 {names[item.content_id]}"
-                            f" {item.stay_minutes}분 · {item.reason}"
-                        )
-        for e in recorder.entries[first_call:]:
-            print(
-                f"  호출 {e.course_theme} {e.outcome.value} {e.latency_ms}ms"
-                f" 입력 {e.prompt_tokens}+캐시 {e.cache_read_tokens}/{e.cache_creation_tokens}"
-                f" 출력 {e.output_tokens} {e.stop_reason}"
-            )
+            show(request, result)
+            for violation in result.remaining:
+                print(f"  남은 위반: {violation}")
+            judged = await judge(client, request, result.response)
+            if judged is not None:
+                unsupported += len(judged[0])
+                reasons += judged[1]
+                for line in judged[0]:
+                    print(f"  근거 없음 {line}")
     await client.aclose()
-    if times:
-        print(f"\n성공 {len(times)}/{count}, 중앙값 {statistics.median(times):.1f}초,", end=" ")
-        print(f"최대 {max(times):.1f}초, 실패 {failed}")
+    print(
+        f"\n합계: 성공 {len(times)}/{total}, 중앙값 {statistics.median(times or [0]):.1f}초,"
+        f" 최대 {max(times, default=0):.1f}초, 위반 {before}→{remaining},"
+        f" 근거 없는 추천 이유 {unsupported}/{reasons}"
+    )
+    tokens = [
+        sum(getattr(e, key) or 0 for e in recorder.entries)
+        for key in ("prompt_tokens", "cache_read_tokens", "cache_creation_tokens", "output_tokens")
+    ]
+    print(f"토큰(채점 포함): 입력 {tokens[0]}, 캐시 {tokens[1]}/{tokens[2]}, 출력 {tokens[3]}")
+
+
+# --- 동시 요청 ------------------------------------------------------------------
+
+
+def load(concurrency: int, rounds: int) -> None:
+    log_path = ROOT / ".live-load.log"
+    env = {**os.environ, "AI_API_KEY": "load-test", "AI_DB_USER": ""}
+    command = [sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(LOAD_PORT)]
+    command += ["--workers", "2", "--http", "h11"]
+    with log_path.open("w") as log:
+        server = subprocess.Popen(command, cwd=ROOT, env=env, stdout=log, stderr=log)
+    try:
+        asyncio.run(_send(concurrency, rounds))
+    finally:
+        server.terminate()
+        server.wait()
+    text = log_path.read_text()
+    log_path.unlink()
+    print({k: text.count(f'"outcome": "{k}"') for k in ("OK", "TIMEOUT", "RATE_LIMITED", "ERROR")})
+
+
+async def _send(concurrency: int, rounds: int) -> None:
+    regions = list(load_regions().values())
+    headers = {"Authorization": "Bearer load-test"}
+    url = f"http://127.0.0.1:{LOAD_PORT}"
+    async with httpx.AsyncClient(base_url=url, headers=headers, timeout=30) as http:
+        for _ in range(40):
+            try:
+                await http.get("/health")
+                break
+            except httpx.TransportError:
+                await asyncio.sleep(0.5)
+
+        async def one(n: int) -> tuple[int, float]:
+            request = make_request(regions[n % len(regions)], n, n)
+            started = time.perf_counter()
+            response = await http.post(
+                "/v1/courses", json=request.model_dump(mode="json", by_alias=True)
+            )
+            return response.status_code, time.perf_counter() - started
+
+        for r in range(rounds):
+            results = await asyncio.gather(*(one(r * concurrency + i) for i in range(concurrency)))
+            took = sorted(t for _, t in results)
+            ok = sum(status == 200 for status, _ in results)
+            print(
+                f"{r + 1}회차: 동시 {concurrency}건, 성공 {ok},"
+                f" 중앙값 {statistics.median(took):.1f}초, 최대 {took[-1]:.1f}초"
+            )
 
 
 if __name__ == "__main__":
-    asyncio.run(main(int(sys.argv[1]) if len(sys.argv) > 1 else len(CASES)))
+    if not get_settings().anthropic_api_key.get_secret_value():
+        sys.exit("ANTHROPIC_API_KEY가 없습니다 (.env).")
+    mode, *args = sys.argv[1:] or ["quality"]
+    if mode == "load":
+        sizes = [int(a) for a in args]
+        load(*(sizes + [8, 2][len(sizes) :]))
+    else:
+        asyncio.run(quality(args))
