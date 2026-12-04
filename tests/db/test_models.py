@@ -10,7 +10,8 @@ from app.db.models import Base, BatchRunStatus, CallOutcome, CallPurpose
 
 DIALECT = mysql.dialect()
 
-# 테이블 → 열 → (MySQL 타입, NULL 허용, 서버 기본값). DB.md 3.1, 3.3–3.7.
+# 테이블 → 열 → (MySQL 타입, NULL 허용, 서버 기본값).
+# DB.md 3.1, 3.3–3.7과 `place_categories`(마이그레이션 0003).
 EXPECTED: dict[str, dict[str, tuple[str, bool, str | None]]] = {
     "place_profiles": {
         "content_id": ("BIGINT", False, None),
@@ -23,6 +24,11 @@ EXPECTED: dict[str, dict[str, tuple[str, bool, str | None]]] = {
         "source_changed_at": ("DATETIME(6)", False, None),
         "model": ("VARCHAR(60)", False, None),
         "prompt_version": ("VARCHAR(20)", False, None),
+        "updated_at": ("DATETIME(6)", False, None),
+    },
+    "place_categories": {
+        "content_id": ("BIGINT", False, None),
+        "lcls2": ("VARCHAR(6)", True, None),
         "updated_at": ("DATETIME(6)", False, None),
     },
     "course_outputs": {
@@ -96,6 +102,7 @@ EXPECTED: dict[str, dict[str, tuple[str, bool, str | None]]] = {
 
 PRIMARY_KEYS = {
     "place_profiles": ["content_id"],
+    "place_categories": ["content_id"],
     "course_outputs": ["id"],
     "ai_call_logs": ["id"],
     "ai_call_daily_stats": ["stat_date", "purpose", "model"],
