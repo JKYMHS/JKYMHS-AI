@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     llm_batch_model: str = "claude-sonnet-5-5"
     compose_effort: Effort = "medium"
     batch_effort: Effort = "medium"
-    compose_thinking: ThinkingMode = "adaptive"
+    compose_thinking: ThinkingMode = "between_tools"
     # 안전 분류기가 거절하면 서버가 다른 모델로 다시 시도한다(`fallbacks: "default"`).
     llm_refusal_fallback: bool = True
 

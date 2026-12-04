@@ -214,7 +214,7 @@ async def compose_courses(req: AiCourseRequest) -> AiCourseResponse:
 |---|---|
 | 모델 | 설정값 `LLM_COMPOSE_MODEL` (기본 `claude-sonnet-5-5`) |
 | effort | `COMPOSE_EFFORT`=`medium` (`output_config.effort`) |
-| thinking | `COMPOSE_THINKING`=`adaptive`(기본). 응답 시간이 모자라면 `between_tools`(사실상 끔, effort `high` 이하에서만)로 바꿔 비교. Sonnet 5.5는 `{"type": "disabled"}`가 400 |
+| thinking | `COMPOSE_THINKING`=`between_tools`(기본, 사실상 끔. effort `high` 이하에서만). 2026-12-04 측정: `adaptive`는 3–4일 코스가 12초를 넘겨 모두 실패, effort `low`로 낮춰도 실패, `between_tools`+`medium`은 8건 모두 성공(최대 7.2초). Sonnet 5.5는 `{"type": "disabled"}`가 400 |
 | 금지 | 샘플링 인자(`temperature` 등), assistant prefill, forced `tool_choice`(모두 Sonnet 5.5에서 400) |
 | 거절 | `stop_reason == "refusal"`이면 INVALID. `LLM_REFUSAL_FALLBACK`이면 서버 쪽 fallback(`fallbacks: "default"`)으로 다른 모델이 이어받음. fallback이 응답 시간을 늘리는지 측정 |
 | 캐싱 | 고정 시스템 프롬프트에 `cache_control`. `usage.cache_read_input_tokens`로 적중 확인. Sonnet 5.5의 최소 캐시 길이보다 짧으면 캐시되지 않음 |
@@ -405,7 +405,7 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | `AI_DB_POOL_SIZE` / `AI_DB_MAX_OVERFLOW` | 3 / 2 (워커 2개 × 5 = 계정 최대 연결 10과 같게) |
 | `LLM_COMPOSE_MODEL` / `LLM_BATCH_MODEL` | `claude-sonnet-5-5` / `claude-sonnet-5-5` |
 | `COMPOSE_EFFORT` / `BATCH_EFFORT` | `medium` / `medium` |
-| `COMPOSE_THINKING` | `adaptive` (`adaptive`·`between_tools`) |
+| `COMPOSE_THINKING` | `between_tools` (`adaptive`·`between_tools`) |
 | `LLM_REFUSAL_FALLBACK` | `true` |
 | `COMPOSE_DEADLINE_SEC` | 18 |
 | `COMPOSE_CALL_TIMEOUT_SEC` | 12 |
@@ -416,7 +416,7 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | `TITLE_MAX_CHARS` / `SUMMARY_MAX_CHARS` | 20 / 60 |
 | `REPAIR_MIN_STAY_MIN` | 30 (보정 때 체류 시간 하한) |
 | `REPAIR_BUDGET_MS` | 150 (코스 하나 보정의 시간 상한) |
-| `PROMPT_COMPOSE_VERSION` | 최신 검증 버전 |
+| `PROMPT_COMPOSE_VERSION` | `1` (최신 검증 버전) |
 | `UVICORN_WORKERS` | 2 |
 | `LLM_MONTHLY_BUDGET_USD` | (팀 결정) |
 | `EMBED_MODEL` / `EMBED_DIM` | `nlpai-lab/KURE-v1` / 1024 (5단계에서 사용) |
