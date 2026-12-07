@@ -235,7 +235,7 @@ CREATE TABLE batch_runs (
 |---|---|---|
 | 기록 삭제 | 매일 | `ai_call_logs`, `course_outputs`에서 90일 지난 행 |
 | 일별 집계 | 매일 | 전날 분을 `ai_call_daily_stats`로 |
-| 고아 행 정리 | 매주 | `jkymhs.contents`에 없는 `content_id`의 `place_profiles`, `place_embeddings`. `is_deleted = 1`은 다시 보일 수 있으므로 지우지 않음 |
+| 고아 행 정리 | 매주 | `jkymhs.contents`에 없는 `content_id`의 `place_profiles`, `place_embeddings`. `is_deleted = 1`은 다시 보일 수 있으므로 이 작업에서는 지우지 않음. 단 장소 보강 배치가 삭제되었거나 소개글이 없어진 장소의 `place_profiles`는 지운다(옛 설명이 추천 이유에 쓰이지 않게, TRD 7.1) |
 
 ---
 

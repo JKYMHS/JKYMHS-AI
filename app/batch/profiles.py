@@ -18,15 +18,17 @@ import asyncio
 import hashlib
 import logging
 import re
+import signal
 import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
+from datetime import timedelta
 from typing import Any, Self
 
 import anthropic
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.mysql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -107,6 +109,18 @@ class RunSummary:
     processed: int = 0
     failed: int = 0
     api_calls: int = 0
+    # 삭제되었거나 개요가 없어져 지운 `place_profiles` 행
+    deleted: int = 0
+
+
+class AlreadyRunningError(RuntimeError):
+    """같은 배치가 이미 실행 중이다."""
+
+
+# 이보다 오래된 RUNNING 기록은 죽은 실행으로 보고 무시한다.
+RUNNING_STALE = timedelta(hours=24)
+# 묶음이 잇따라 이만큼 실패하면 중단한다.
+MAX_CONSECUTIVE_FAILURES = 2
 
 
 def user_prompt(place: PlaceSource) -> str:
@@ -158,6 +172,15 @@ def pending(
     return result[:limit]
 
 
+def stale_profile_ids(places: Sequence[PlaceSource], hashes: Mapping[int, str]) -> list[int]:
+    """삭제되었거나 개요가 없어진 장소의 보강 정보(`places` 범위 안에서만)."""
+    return [
+        p.content_id
+        for p in places
+        if (p.is_deleted or not p.has_overview) and p.content_id in hashes
+    ]
+
+
 def estimate_cost_usd(*, input_chars: int, calls: int) -> float:
     output_tokens = calls * _OUTPUT_TOKENS_PER_CALL
     return (input_chars * _INPUT_USD_PER_MTOK + output_tokens * _OUTPUT_USD_PER_MTOK) / 1_000_000
@@ -197,6 +220,7 @@ async def dry_run(
             f"개요 있음: {with_overview}곳 ({ratio:.1%})",
             f"새로 만들거나 다시 만들 곳: {len(todo)}곳",
             f"이번 실행에서 처리할 곳: {len(now)}곳",
+            f"지울 설명(삭제됨·개요 없음): {len(stale_profile_ids(places, hashes))}곳",
             f"예상 비용: 약 ${estimate_cost_usd(input_chars=chars, calls=len(now)):.2f} (어림값)",
         ]
     )
@@ -239,6 +263,17 @@ async def run_profiles(
     prompt = get_prompt_loader().load_configured("profile", settings)
     sessions = create_session_factory(engine)
     async with sessions() as session, session.begin():
+        running = await session.scalar(
+            select(func.count())
+            .select_from(BatchRun)
+            .where(
+                BatchRun.job == "profile",
+                BatchRun.status == BatchRunStatus.RUNNING,
+                BatchRun.started_at > now_kst() - RUNNING_STALE,
+            )
+        )
+        if running:
+            raise AlreadyRunningError("이미 실행 중인 profile 배치가 있습니다 (24시간 안에 시작)")
         run = BatchRun(job="profile", status=BatchRunStatus.RUNNING, started_at=now_kst())
         session.add(run)
 
@@ -262,20 +297,39 @@ async def run_profiles(
     try:
         places, hashes = await _read(engine, settings, region)
         await update_categories(engine, places)
+        summary.deleted = await _delete_stale(engine, stale_profile_ids(places, hashes))
         todo = pending(places, hashes, prompt.version, limit)
-        logger.info("profile batch start", extra={"pending": len(todo)})
+        logger.info("profile batch start", extra={"pending": len(todo), "deleted": summary.deleted})
+        consecutive_failures = 0
         for start in range(0, len(todo), batch_size):
             chunk = {str(p.content_id): p for p in todo[start : start + batch_size]}
-            result = await run_batch(
-                client,
-                {custom_id: user_prompt(p) for custom_id, p in chunk.items()},
-                system=prompt.text,
-                schema=ProfileOutput,
-                model=settings.llm_batch_model,
-                effort=settings.batch_effort,
-                max_tokens=MAX_OUTPUT_TOKENS,
-                poll_sec=poll_sec,
-            )
+            try:
+                result = await run_batch(
+                    client,
+                    {custom_id: user_prompt(p) for custom_id, p in chunk.items()},
+                    system=prompt.text,
+                    schema=ProfileOutput,
+                    model=settings.llm_batch_model,
+                    effort=settings.batch_effort,
+                    max_tokens=MAX_OUTPUT_TOKENS,
+                    poll_sec=poll_sec,
+                )
+            except Exception as exc:
+                # 묶음 하나의 실패는 그 묶음만 잃는다. `CancelledError`·`KeyboardInterrupt`는
+                # `Exception`이 아니므로 여기서 잡히지 않고 바로 중단한다.
+                consecutive_failures += 1
+                summary.failed += len(chunk)
+                errors[type(exc).__name__] += 1
+                logger.error(
+                    "batch failed",
+                    extra={"places": len(chunk), "error": type(exc).__name__},
+                )
+                await record_run()
+                if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+                    logger.error("stopping after consecutive batch failures")
+                    break
+                continue
+            consecutive_failures = 0
             saved = await _save(engine, settings, prompt, chunk, result.items, result.latency_ms)
             summary.api_calls += len(chunk)
             summary.processed += saved
@@ -285,13 +339,25 @@ async def run_profiles(
     except BaseException as exc:
         # 예외 메시지에는 SQL 값(생성한 설명)이 들어갈 수 있어 종류만 남긴다.
         errors[type(exc).__name__] += 1
-        await record_run(BatchRunStatus.PARTIAL if summary.processed else BatchRunStatus.FAILED)
+        try:
+            await record_run(BatchRunStatus.PARTIAL if summary.processed else BatchRunStatus.FAILED)
+        except Exception as record_exc:
+            # 기록 실패가 원래 예외를 가리지 않게 한다.
+            logger.warning("batch_runs 기록 실패", extra={"error": type(record_exc).__name__})
         raise
     if not summary.failed:
         await record_run(BatchRunStatus.SUCCESS)
     else:
         await record_run(BatchRunStatus.PARTIAL if summary.processed else BatchRunStatus.FAILED)
     return summary
+
+
+async def _delete_stale(engine: AsyncEngine, content_ids: Sequence[int]) -> int:
+    async with engine.begin() as conn:
+        for start in range(0, len(content_ids), _CATEGORY_CHUNK):
+            ids = content_ids[start : start + _CATEGORY_CHUNK]
+            await conn.execute(delete(PlaceProfile).where(PlaceProfile.content_id.in_(ids)))
+    return len(content_ids)
 
 
 async def _save(
@@ -387,13 +453,21 @@ async def _main(args: argparse.Namespace, settings: Settings) -> int:
             if not key:
                 print("ANTHROPIC_API_KEY가 비어 있습니다.", file=sys.stderr)
                 return 2
-            async with anthropic.AsyncAnthropic(api_key=key) as client:
-                summary = await run_profiles(
-                    engine, client, settings, region=args.region, limit=args.limit
-                )
+            # 종료 신호(docker stop)도 취소로 받아, 기다리던 묶음을 취소하고 기록을 마친다.
+            task = asyncio.current_task()
+            assert task is not None
+            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
+            try:
+                async with anthropic.AsyncAnthropic(api_key=key) as client:
+                    summary = await run_profiles(
+                        engine, client, settings, region=args.region, limit=args.limit
+                    )
+            except AlreadyRunningError as exc:
+                print(str(exc), file=sys.stderr)
+                return 1
             print(
                 f"{summary.status.value}: 저장 {summary.processed}곳, 실패 {summary.failed}곳, "
-                f"호출 {summary.api_calls}건"
+                f"호출 {summary.api_calls}건, 지운 설명 {summary.deleted}곳"
             )
             return 1 if summary.status is BatchRunStatus.FAILED else 0
         return 0

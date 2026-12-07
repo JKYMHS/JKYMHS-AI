@@ -40,10 +40,10 @@ def make_db_url(settings: Settings) -> URL:
 def create_engine(settings: Settings, *, null_pool: bool = False) -> AsyncEngine:
     """`ai` 스키마용 async 엔진.
 
-    풀 크기는 워커마다 `AI_DB_POOL_SIZE + AI_DB_MAX_OVERFLOW`(기본 5)이다. 워커 2개면 10으로
-    AI 계정의 `MAX_USER_CONNECTIONS 10`(DB.md 6)과 같다. 꺼내기 전에 연결을 확인하고
-    (`pool_pre_ping`), `AI_DB_POOL_RECYCLE_SEC`마다 새로 만든다.
-    `null_pool=True`는 연결을 재사용하지 않는다(마이그레이션처럼 한 번 쓰고 끝나는 작업).
+    풀 크기는 워커마다 `AI_DB_POOL_SIZE + AI_DB_MAX_OVERFLOW`(기본 4)이다. 워커 2개면 8로,
+    AI 계정의 `MAX_USER_CONNECTIONS 10`(DB.md 6) 중 2개를 배치에 남긴다. 꺼내기 전에 연결을
+    확인하고(`pool_pre_ping`), `AI_DB_POOL_RECYCLE_SEC`마다 새로 만든다.
+    `null_pool=True`는 연결을 재사용하지 않는다(마이그레이션·배치처럼 한 번 쓰고 끝나는 작업).
     """
     url = make_db_url(settings)
     if null_pool:

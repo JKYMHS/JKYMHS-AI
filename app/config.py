@@ -65,6 +65,8 @@ class Settings(BaseSettings):
     # 운영 (TRD 10, 11)
     uvicorn_workers: int = Field(default=2, gt=0)
     llm_monthly_budget_usd: float | None = Field(default=None, ge=0)  # 팀 결정
+    # 매일 작업(`app.batch.daily`)의 알림 웹훅. 비어 있으면 WARNING 로그만 남긴다. 비밀값.
+    alert_webhook_url: SecretStr = SecretStr("")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     # API 문서(/docs, /redoc, /openapi.json). 운영에서는 끈다.
     docs_enabled: bool = False
@@ -79,10 +81,10 @@ class Settings(BaseSettings):
     ai_db_password: SecretStr = SecretStr("")
     ai_db_name: str = "ai"
     jkymhs_db_name: str = "jkymhs"
-    # 연결 풀 (워커 하나당). 워커 수 × (pool_size + max_overflow)가
-    # AI 계정의 MAX_USER_CONNECTIONS 10(DB.md 6) 안에 들어야 한다: 기본 2 × (3 + 2) = 10.
+    # 연결 풀 (워커 하나당). AI 계정의 MAX_USER_CONNECTIONS 10(DB.md 6)에서 매일 작업과
+    # 다른 배치가 쓸 자리를 남긴다: API 서버는 기본 2 × (3 + 1) = 8.
     ai_db_pool_size: int = Field(default=3, gt=0)
-    ai_db_max_overflow: int = Field(default=2, ge=0)
+    ai_db_max_overflow: int = Field(default=1, ge=0)
     ai_db_pool_pre_ping: bool = True
     ai_db_pool_recycle_sec: int = Field(default=3600, gt=0)  # MySQL wait_timeout보다 짧게
 

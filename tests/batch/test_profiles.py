@@ -7,7 +7,14 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from app.batch.profiles import ProfileOutput, estimate_cost_usd, pending, source_hash, user_prompt
+from app.batch.profiles import (
+    ProfileOutput,
+    estimate_cost_usd,
+    pending,
+    source_hash,
+    stale_profile_ids,
+    user_prompt,
+)
 from app.batch.source import PlaceSource
 from app.llm.prompts import PromptLoader
 from tests.batch.fakes import profile_json
@@ -56,6 +63,19 @@ def test_only_changed_places_are_pending() -> None:
     ]
 
     assert [p.content_id for p in pending(new, hashes, "1")] == [2, 4]
+
+
+def test_stale_profiles_are_deleted_or_overviewless_places_with_a_row() -> None:
+    places = [
+        place(1),
+        place(2, is_deleted=True),
+        place(3, overview=None),
+        place(4, overview=" "),
+        place(5, is_deleted=True),  # 행이 없다
+    ]
+    hashes = dict.fromkeys((1, 2, 3, 4, 99), "h")
+
+    assert stale_profile_ids(places, hashes) == [2, 3, 4]  # 99는 범위(places) 밖
 
 
 def test_prompt_version_changes_hash() -> None:
