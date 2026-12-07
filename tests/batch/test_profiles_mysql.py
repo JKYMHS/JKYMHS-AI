@@ -7,16 +7,25 @@
     RUN_MYSQL_TESTS=1 uv run pytest tests/batch/test_profiles_mysql.py
 """
 
+import argparse
+import asyncio
 from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any
 
-import anthropic
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from app.batch.profiles import RunSummary, dry_run, run_categories, run_profiles
+from app.batch.profiles import (
+    AlreadyRunningError,
+    RunSummary,
+    _main,
+    dry_run,
+    run_categories,
+    run_profiles,
+)
 from app.config import Settings
 from app.db.engine import create_engine, create_session_factory
 from app.db.models import (
@@ -335,21 +344,172 @@ async def test_all_failed(dbs: tuple[AsyncEngine, AsyncEngine, Settings]) -> Non
     assert summary == RunSummary(BatchRunStatus.FAILED, processed=0, failed=2, api_calls=2)
 
 
-async def test_interrupted_run_keeps_saved_batches(
+async def test_failed_batch_is_isolated(
     dbs: tuple[AsyncEngine, AsyncEngine, Settings],
 ) -> None:
     admin, engine, settings = dbs
     await _seed(admin)
     fake = FakeBatches()
-    fake.fail_create_at = 1
+    fake.fail_create = {1}
 
-    with pytest.raises(anthropic.BadRequestError):
-        await _run(engine, settings, fake, region="종로구", batch_size=2)
+    summary = await _run(engine, settings, fake, region="종로구", batch_size=1)
 
-    assert [p.content_id for p in await _rows(admin, PlaceProfile)] == [101, 102]
-    assert len(await _rows(admin, AiCallLog)) == 2
+    # 둘째 묶음(102)만 잃고 셋째 묶음(103)은 처리한다.
+    assert summary == RunSummary(BatchRunStatus.PARTIAL, processed=2, failed=1, api_calls=2)
+    assert [p.content_id for p in await _rows(admin, PlaceProfile)] == [101, 103]
     (run,) = await _rows(admin, BatchRun)
     assert run.status is BatchRunStatus.PARTIAL
-    assert (run.processed_count, run.api_call_count) == (2, 2)
+    assert (run.processed_count, run.failed_count, run.api_call_count) == (2, 1, 2)
     assert run.error_message == "BadRequestError: 1"
-    assert run.finished_at is not None
+
+
+async def test_two_consecutive_batch_failures_stop_the_run(
+    dbs: tuple[AsyncEngine, AsyncEngine, Settings],
+) -> None:
+    admin, engine, settings = dbs
+    await _seed(admin)
+    fake = FakeBatches()
+    fake.fail_create = {0, 1}
+
+    summary = await _run(engine, settings, fake, region="종로구", batch_size=1)
+
+    assert summary == RunSummary(BatchRunStatus.FAILED, processed=0, failed=2, api_calls=0)
+    assert fake.create_calls == 2  # 셋째 묶음은 보내지 않는다
+    assert await _rows(admin, PlaceProfile) == []
+    (run,) = await _rows(admin, BatchRun)
+    assert run.status is BatchRunStatus.FAILED
+    assert run.error_message == "BadRequestError: 2"
+
+
+async def test_non_consecutive_failures_do_not_stop(
+    dbs: tuple[AsyncEngine, AsyncEngine, Settings],
+) -> None:
+    admin, engine, settings = dbs
+    await _seed(admin)
+    fake = FakeBatches()
+    fake.fail_create = {0, 2}
+
+    summary = await _run(engine, settings, fake, region="종로구", batch_size=1)
+
+    assert (summary.processed, summary.failed, summary.status) == (
+        1,
+        2,
+        BatchRunStatus.PARTIAL,
+    )
+    assert fake.create_calls == 3
+
+
+@pytest.mark.parametrize("record_fails", [False, True])
+async def test_cancellation_stops_immediately_and_cancels_batch(
+    dbs: tuple[AsyncEngine, AsyncEngine, Settings],
+    monkeypatch: pytest.MonkeyPatch,
+    record_fails: bool,
+) -> None:
+    admin, engine, settings = dbs
+    await _seed(admin)
+    fake = FakeBatches(polls=10**9)
+
+    async def go() -> RunSummary:
+        async with fake.client() as client:
+            return await run_profiles(engine, client, settings, region="종로구", poll_sec=0.01)
+
+    task = asyncio.create_task(go())
+    while not fake.retrieved:  # noqa: ASYNC110
+        await asyncio.sleep(0.01)
+    if record_fails:
+        real_execute = AsyncSession.execute
+
+        async def execute(self: AsyncSession, statement: Any, *args: Any, **kwargs: Any) -> Any:
+            table = getattr(statement, "table", None)
+            if (
+                getattr(statement, "is_update", False)
+                and getattr(table, "name", "") == "batch_runs"
+            ):
+                raise RuntimeError("db down")
+            return await real_execute(self, statement, *args, **kwargs)
+
+        monkeypatch.setattr(AsyncSession, "execute", execute)
+    task.cancel()
+
+    # 기록을 못 남겨도 원래 예외(취소)가 그대로 올라온다.
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert fake.canceled == ["b0"]  # 묶음 하나뿐이고 격리되지 않는다
+    monkeypatch.undo()
+    (run,) = await _rows(admin, BatchRun)
+    if record_fails:
+        assert run.status is BatchRunStatus.RUNNING
+    else:
+        assert run.status is BatchRunStatus.FAILED
+        assert run.error_message == "CancelledError: 1"
+        assert run.finished_at is not None
+
+
+async def test_stale_profiles_are_deleted_within_region(
+    dbs: tuple[AsyncEngine, AsyncEngine, Settings],
+) -> None:
+    admin, engine, settings = dbs
+    await _seed(admin)
+    assert (await _run(engine, settings, FakeBatches())).processed == 4  # 101 102 103 109
+
+    await _execute(admin, "UPDATE jkymhs.contents SET is_deleted = 1 WHERE id IN (101, 109)")
+    await _execute(admin, "UPDATE jkymhs.content_details SET overview = NULL WHERE content_id=102")
+
+    report = await dry_run(engine, settings, region="종로구")
+    assert "지울 설명(삭제됨·개요 없음): 2곳" in report
+    assert len(await _rows(admin, PlaceProfile)) == 4  # dry-run은 지우지 않는다
+
+    summary = await _run(engine, settings, FakeBatches(), region="종로구")
+
+    assert (summary.deleted, summary.processed) == (2, 0)
+    # 109(중구)는 지역 밖이라 남는다.
+    assert [p.content_id for p in await _rows(admin, PlaceProfile)] == [103, 109]
+    assert "지울 설명(삭제됨·개요 없음): 1곳" in await dry_run(engine, settings)
+
+    summary = await _run(engine, settings, FakeBatches())  # 전국
+    assert summary.deleted == 1
+    assert [p.content_id for p in await _rows(admin, PlaceProfile)] == [103]
+
+
+async def _add_run(admin: AsyncEngine, job: str, status: str, hours_ago: int) -> None:
+    await _execute(
+        admin,
+        "INSERT INTO batch_runs (job, status, started_at) VALUES "
+        f"('{job}', '{status}', NOW(6) - INTERVAL {hours_ago} HOUR)",
+    )
+
+
+async def test_overlapping_run_is_refused(
+    dbs: tuple[AsyncEngine, AsyncEngine, Settings],
+) -> None:
+    admin, engine, settings = dbs
+    await _seed(admin)
+    await _add_run(admin, "profile", "RUNNING", 1)
+    fake = FakeBatches()
+
+    with pytest.raises(AlreadyRunningError):
+        await _run(engine, settings, fake)
+
+    assert fake.create_calls == 0
+    assert await _rows(admin, PlaceProfile) == []
+    assert await _rows(admin, PlaceCategory) == []
+    assert len(await _rows(admin, BatchRun)) == 1  # 새 기록을 만들지 않는다
+
+    args = argparse.Namespace(region=None, limit=None, dry_run=False, categories_only=False)
+    keyed = settings.model_copy(update={"anthropic_api_key": SecretStr("test-key")})
+    assert await _main(args, keyed) == 1
+
+
+async def test_old_or_finished_runs_do_not_block(
+    dbs: tuple[AsyncEngine, AsyncEngine, Settings],
+) -> None:
+    admin, engine, settings = dbs
+    await _seed(admin)
+    await _add_run(admin, "profile", "RUNNING", 25)  # 죽은 실행
+    await _add_run(admin, "profile", "SUCCESS", 1)
+    await _add_run(admin, "other", "RUNNING", 1)
+
+    summary = await _run(engine, settings, FakeBatches(), limit=1)
+
+    assert summary.status is BatchRunStatus.SUCCESS

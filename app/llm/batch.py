@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 
 # 상태 조회가 잇따라 실패하면 포기한다. 한 번의 조회 안에서도 SDK가 재시도한다.
 _MAX_POLL_ERRORS = 10
+# 종료 중에 취소 요청을 기다리는 시간
+_CANCEL_TIMEOUT_SEC = 10.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +86,12 @@ async def run_batch[T: BaseModel](
     ]
     batch = await client.messages.batches.create(requests=requests)
     logger.info("batch created", extra={"batch_id": batch.id, "requests": len(requests)})
-    await _wait(client, batch.id, poll_sec)
+    try:
+        await _wait(client, batch.id, poll_sec)
+    except BaseException:
+        # 기다리다 멈추면(취소·종료 신호 포함) 결과를 받을 사람 없는 묶음이 과금되지 않게 취소한다.
+        await _cancel(client, batch.id)
+        raise
 
     items: dict[str, BatchItem[T]] = {}
     async for line in await client.messages.batches.results(batch.id):
@@ -94,6 +101,18 @@ async def run_batch[T: BaseModel](
     latency_ms = round((time.perf_counter() - started) * 1000)
     logger.info("batch ended", extra={"batch_id": batch.id, "latency_ms": latency_ms})
     return BatchResult(batch_id=batch.id, latency_ms=latency_ms, items=items)
+
+
+async def _cancel(client: anthropic.AsyncAnthropic, batch_id: str) -> None:
+    """묶음 취소를 한 번 시도한다. 실패해도 원래 예외를 가리지 않는다."""
+    try:
+        async with asyncio.timeout(_CANCEL_TIMEOUT_SEC):
+            await client.messages.batches.cancel(batch_id)
+        logger.info("batch canceled", extra={"batch_id": batch_id})
+    except Exception as exc:
+        logger.warning(
+            "batch cancel failed", extra={"batch_id": batch_id, "error": type(exc).__name__}
+        )
 
 
 async def _wait(client: anthropic.AsyncAnthropic, batch_id: str, poll_sec: float) -> None:

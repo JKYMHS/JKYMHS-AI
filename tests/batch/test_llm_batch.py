@@ -1,7 +1,11 @@
 """Message Batches 호출 (TRD 7.1 ③). 실제 SDK에 가짜 전송 계층을 쓴다."""
 
+import asyncio
+import logging
 from typing import Any
 
+import anthropic
+import pytest
 from pydantic import BaseModel
 
 from app.db.models import CallOutcome
@@ -13,7 +17,7 @@ class Out(BaseModel):
     description: str
 
 
-async def _run(fake: FakeBatches, users: dict[str, str]) -> BatchResult[Out]:
+async def _run(fake: FakeBatches, users: dict[str, str], poll_sec: float = 0) -> BatchResult[Out]:
     async with fake.client() as client:
         return await run_batch(
             client,
@@ -23,7 +27,7 @@ async def _run(fake: FakeBatches, users: dict[str, str]) -> BatchResult[Out]:
             model="claude-sonnet-5-5",
             effort="medium",
             max_tokens=4000,
-            poll_sec=0,
+            poll_sec=poll_sec,
         )
 
 
@@ -107,3 +111,84 @@ async def test_failures_are_classified() -> None:
     assert (items["ok"].usage.input_tokens, items["ok"].usage.output_tokens) == (700, 300)
     assert items["refusal"].stop_reason == "refusal"
     assert items["errored"].error == "errored: api_error"
+    assert items["expired"].error == "expired"
+    assert items["canceled"].error == "canceled"
+
+
+async def test_partial_success_within_one_batch() -> None:
+    responses = {"1": succeeded(), "2": {"type": "expired"}, "3": succeeded()}
+    fake = FakeBatches(lambda cid, params: responses[cid])
+
+    result = await _run(fake, dict.fromkeys(responses, "x"))
+
+    assert [cid for cid, item in sorted(result.items.items()) if item.value is not None] == [
+        "1",
+        "3",
+    ]
+    assert result.items["2"].value is None
+
+
+async def test_wait_retries_transient_errors() -> None:
+    fake = FakeBatches()
+    fake.retrieve_errors = [500, 429, 500]
+
+    result = await _run(fake, {"1": "a"})
+
+    assert result.items["1"].outcome is CallOutcome.OK
+    assert fake.canceled == []
+
+
+async def test_wait_gives_up_and_cancels_batch() -> None:
+    fake = FakeBatches()
+    fake.retrieve_errors = [500] * 20
+
+    with pytest.raises(anthropic.InternalServerError):
+        await _run(fake, {"1": "a"})
+
+    assert fake.canceled == ["b0"]
+    assert fake.retrieved == {}  # 오류 응답은 정상 조회로 세지 않는다
+
+
+async def test_wait_error_that_is_not_retried_cancels_batch() -> None:
+    fake = FakeBatches()
+    fake.retrieve_errors = [400]
+
+    with pytest.raises(anthropic.BadRequestError):
+        await _run(fake, {"1": "a"})
+
+    assert fake.canceled == ["b0"]
+
+
+async def test_cancel_failure_keeps_original_error(caplog: pytest.LogCaptureFixture) -> None:
+    fake = FakeBatches()
+    fake.retrieve_errors = [400]
+    fake.cancel_status = 500
+
+    with caplog.at_level(logging.WARNING), pytest.raises(anthropic.BadRequestError):
+        await _run(fake, {"1": "a"})
+
+    assert fake.canceled == ["b0"]  # 한 번만 시도한다
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == [
+        "batch cancel failed"
+    ]
+
+
+async def test_task_cancellation_cancels_batch() -> None:
+    fake = FakeBatches(polls=10**9)
+    task = asyncio.create_task(_run(fake, {"1": "a"}, poll_sec=0.01))
+    while not fake.retrieved:  # noqa: ASYNC110
+        await asyncio.sleep(0.01)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert fake.canceled == ["b0"]
+
+
+async def test_no_cancel_after_success() -> None:
+    fake = FakeBatches()
+
+    await _run(fake, {"1": "a"})
+
+    assert fake.canceled == []

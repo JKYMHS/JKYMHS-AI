@@ -53,8 +53,13 @@ class FakeBatches:
         self.polls = polls
         self.batches: list[list[dict[str, Any]]] = []
         self.retrieved: dict[str, int] = {}
-        # 이 번째(0부터) 묶음을 만들 때 400을 돌려준다.
-        self.fail_create_at: int | None = None
+        # 이 번째(0부터) 묶음 만들기 요청에 400을 돌려준다.
+        self.fail_create: set[int] = set()
+        self.create_calls = 0
+        # 조회(retrieve)마다 앞에서부터 하나씩 꺼내 그 상태 코드로 응답한다. 비면 정상 응답.
+        self.retrieve_errors: list[int] = []
+        self.cancel_status = 200
+        self.canceled: list[str] = []
 
     @property
     def custom_ids(self) -> list[str]:
@@ -87,12 +92,21 @@ class FakeBatches:
     def _handle(self, request: httpx2.Request) -> httpx2.Response:
         path = request.url.path
         if request.method == "POST" and path == "/v1/messages/batches":
-            if self.fail_create_at == len(self.batches):
+            index = self.create_calls
+            self.create_calls += 1
+            if index in self.fail_create:
                 error = {"type": "invalid_request_error", "message": "bad"}
                 return httpx2.Response(400, json={"type": "error", "error": error})
             self.batches.append(json.loads(request.content)["requests"])
             return httpx2.Response(200, json=self._batch(f"b{len(self.batches) - 1}", ended=False))
         batch_id = path.split("/")[4]
+        if request.method == "POST" and path.endswith("/cancel"):
+            self.canceled.append(batch_id)
+            if self.cancel_status != 200:
+                error = {"type": "api_error", "message": "boom"}
+                return httpx2.Response(self.cancel_status, json={"type": "error", "error": error})
+            body = self._batch(batch_id, ended=False)
+            return httpx2.Response(200, json=body | {"processing_status": "canceling"})
         if path.endswith("/results"):
             lines = []
             for item in reversed(self.batches[int(batch_id[1:])]):
@@ -104,5 +118,9 @@ class FakeBatches:
                 content="\n".join(lines).encode(),
                 headers={"content-type": "application/x-jsonl"},
             )
+        if self.retrieve_errors:
+            error = {"type": "api_error", "message": "boom"}
+            status = self.retrieve_errors.pop(0)
+            return httpx2.Response(status, json={"type": "error", "error": error})
         count = self.retrieved[batch_id] = self.retrieved.get(batch_id, 0) + 1
         return httpx2.Response(200, json=self._batch(batch_id, ended=count >= self.polls))
