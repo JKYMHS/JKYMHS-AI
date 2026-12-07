@@ -314,9 +314,9 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 
 1. 콘텐츠 테이블에서 관광지·축제를 읽고 `lcls2`를 `place_categories`에 복사합니다(소개글이 없는 장소도 포함).
 2. **소개글(`overview`)이 있고 삭제되지 않은 장소만** 설명을 만듭니다. 소개글이 없으면 지어낼 위험만 있어 만들지 않습니다.
-3. 원문과 프롬프트 버전의 해시(`source_hash`)가 같으면 다시 만들지 않습니다. 3만 행 규모라 시각 워터마크로 좁히지 않습니다.
+3. 원문과 프롬프트 버전의 해시(`source_hash`)가 같으면 다시 만들지 않습니다. 3만 행 규모라 시각 워터마크로 좁히지 않습니다. 모델이나 출력 형식을 바꿀 때도 프롬프트 버전을 올려야 다시 만들어집니다. 삭제되었거나 소개글이 없어진 장소의 설명은 지웁니다.
 4. Claude Message Batches API(50% 할인)로 500곳씩 만들고, 묶음마다 `place_profiles`와 `ai_call_logs`에 저장합니다.
-5. `batch_runs`에 실행 기록을 남깁니다. 실패한 장소는 다음 실행에서 다시 처리합니다. 묶음을 기다리다 프로세스가 죽으면 그 묶음은 다시 보냅니다(비용이 한 번 더 듦).
+5. `batch_runs`에 실행 기록을 남깁니다. 실패한 장소는 다음 실행에서 다시 처리합니다. 실행 중인 배치가 있으면 새로 시작하지 않습니다. 묶음 하나가 실패해도 다음 묶음으로 넘어가고, 연속 2개가 실패하면 멈춥니다. 기다리는 중에 멈추면 그 묶음을 취소합니다(이미 처리된 만큼은 과금되고, 다음 실행에서 다시 보냄).
 
 ### 7.2 설명문
 - 소개글에 있는 사실만 담은 200자 안팎의 글, 태그(DB.md 3.1), 짧게·보통 머무는 시간.
@@ -375,8 +375,9 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | 예산 | 월 예산 80%에 알림 |
 | 추적 | `requestId`를 모든 로그와 `ai_call_logs`에 기록 |
 | 지표 | 단계별 지연, 실패율, 첫 응답 통과율(Spring 재요청 비율), 토큰·비용 |
-| 알림 | 오류율 5% 초과, p95 12초 초과, 예산 80% |
+| 알림 | 전날 LLM 호출 오류율 5% 초과, 코스 구성 p95 12초 초과(`course_outputs`의 요청 전체 시간. 코스를 못 만든 요청은 오류율로만 잡힘), 이번 달 비용이 예산 80% 이상. 호출 20건 미만인 날은 오류율·p95 알림 없음. 단가는 `config/llm_prices.json` |
 | 보관 | `ai_call_logs`·`course_outputs` 90일, 일별 집계 계속 |
+| 매일 작업 | `compose.yaml`의 `daily` 서비스가 04:00 KST에 `python -m app.batch.daily`(전날 집계 → 90일 지난 기록 삭제 → 알림). 특정 날 다시 집계: `--date YYYY-MM-DD` |
 
 ---
 
@@ -392,7 +393,7 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | `AI_BIND_ADDR` | `127.0.0.1`. `compose.yaml`이 포트 8000을 여는 주소. 서버에서는 내부망 IP |
 | `HEALTH_ALLOWED_HOSTS` | `127.0.0.1,::1` (쉼표 구분, CIDR 허용) |
 | `DOCS_ENABLED` | `false` |
-| `AI_DB_POOL_SIZE` / `AI_DB_MAX_OVERFLOW` | 3 / 2 (워커 2개 × 5 = 계정 최대 연결 10과 같게) |
+| `AI_DB_POOL_SIZE` / `AI_DB_MAX_OVERFLOW` | 3 / 1 (워커 2개 × 4 = 8. 계정 최대 연결 10 중 2개는 배치·매일 작업용) |
 | `LLM_COMPOSE_MODEL` / `LLM_BATCH_MODEL` | `claude-sonnet-5-5` / `claude-sonnet-5-5` |
 | `COMPOSE_EFFORT` / `BATCH_EFFORT` | `medium` / `medium` |
 | `COMPOSE_THINKING` | `between_tools` (`adaptive`·`between_tools`) |
@@ -410,6 +411,7 @@ Spring 쪽에서는 첫 호출과 재요청을 합쳐 25초 안에 들어와야 
 | `PROMPT_PROFILE_VERSION` | `1` |
 | `UVICORN_WORKERS` | 2 |
 | `LLM_MONTHLY_BUDGET_USD` | (팀 결정) |
+| `ALERT_WEBHOOK_URL` | 비어 있음 (비밀값). Slack 형식 `{"text": ...}`로 보냄. 비어 있으면 로그만 |
 | `EMBED_MODEL` / `EMBED_DIM` | `nlpai-lab/KURE-v1` / 1024 (5단계에서 사용) |
 
 코스 성격 설명, 금지 표현, 기본 문장 템플릿은 코드가 아닌 설정 파일에 둡니다.

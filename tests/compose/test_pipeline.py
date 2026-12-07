@@ -1,7 +1,9 @@
 """LLM 코스 구성 (TRD 5.1): 가짜 LLM으로 동시 생성·재생성·보정 연결을 확인한다."""
 
+import asyncio
 import json
 import random
+import time
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +12,7 @@ from pydantic import BaseModel
 
 from app.compose.nearest import is_open_on, load_texts, plan
 from app.compose.pipeline import ComposeError, LlmComposer
-from app.compose.place_info import PlaceInfo
+from app.compose.place_info import PlaceInfo, load_place_info
 from app.compose.prompt_input import build_user_prompt, group_labels
 from app.compose.themes import load_themes
 from app.config import Settings
@@ -174,3 +176,20 @@ async def test_compose_works_when_place_info_cannot_be_read() -> None:
     )
     assert len((await llm.compose(request)).response.courses) == 3
     await engine.dispose()
+
+
+async def test_slow_place_info_is_skipped_after_timeout() -> None:
+    class SlowSession:
+        async def __aenter__(self) -> "SlowSession":
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+        async def execute(self, _: object) -> None:
+            await asyncio.sleep(5)
+
+    started = time.perf_counter()
+    info = await load_place_info(lambda: SlowSession(), [1])  # type: ignore[arg-type]
+    assert info == {}
+    assert time.perf_counter() - started < 1.5
