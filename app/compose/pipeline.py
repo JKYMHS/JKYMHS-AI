@@ -8,9 +8,13 @@
 import asyncio
 import logging
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
 from app.compose.diversify import diversify
+from app.compose.place_info import PlaceInfo, load_place_info
 from app.compose.prompt_input import build_user_prompt
 from app.compose.reasons import sanitize_reasons
 from app.compose.repair import repair
@@ -50,10 +54,18 @@ class ComposeResult:
 
 
 class LlmComposer:
-    def __init__(self, settings: Settings, client: LlmClient, prompt: Prompt) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        client: LlmClient,
+        prompt: Prompt,
+        sessions: async_sessionmaker[AsyncSession] | None = None,
+    ) -> None:
+        """`sessions`가 없으면 장소 보강 정보 없이 짠다."""
         self._settings = settings
         self._client = client
         self._prompt = prompt
+        self._sessions = sessions
 
     async def compose(self, request: AiCourseRequest) -> ComposeResult:
         started = time.monotonic()
@@ -85,6 +97,10 @@ class LlmComposer:
         )
 
     async def _drafts(self, request: AiCourseRequest, started: float) -> list[Course]:
+        info: Mapping[int, PlaceInfo] = {}
+        if self._sessions is not None:
+            ids = [c.content_id for c in request.candidates]
+            info = await load_place_info(self._sessions, ids)
         drafts: list[Course | None] = [None] * request.rules.courses
         for attempt in range(2):
             elapsed = time.monotonic() - started
@@ -93,7 +109,9 @@ class LlmComposer:
                 break
             timeout = min(self._settings.compose_call_timeout_sec, remaining)
             missing = [i for i, draft in enumerate(drafts) if draft is None]
-            results = await asyncio.gather(*(self._draft(request, i, timeout) for i in missing))
+            results = await asyncio.gather(
+                *(self._draft(request, i, timeout, info) for i in missing)
+            )
             for i, course in zip(missing, results, strict=True):
                 drafts[i] = course
             if None not in drafts:
@@ -105,14 +123,18 @@ class LlmComposer:
         return done
 
     async def _draft(
-        self, request: AiCourseRequest, index: int, timeout_sec: float
+        self,
+        request: AiCourseRequest,
+        index: int,
+        timeout_sec: float,
+        info: Mapping[int, PlaceInfo],
     ) -> Course | None:
         theme = load_themes().for_course(index)
         result = await self._client.generate_json(
             purpose=CallPurpose.COMPOSE,
             prompt_version=self._prompt.version,
             system=self._prompt.text,
-            user=build_user_prompt(request, theme, index + 1),
+            user=build_user_prompt(request, theme, index + 1, info),
             schema=Course,
             request_id=request.request_id,
             course_theme=theme.key,

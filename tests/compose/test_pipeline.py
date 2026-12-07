@@ -1,7 +1,9 @@
 """LLM 코스 구성 (TRD 5.1): 가짜 LLM으로 동시 생성·재생성·보정 연결을 확인한다."""
 
+import asyncio
 import json
 import random
+import time
 from pathlib import Path
 from typing import Any
 
@@ -10,10 +12,12 @@ from pydantic import BaseModel
 
 from app.compose.nearest import is_open_on, load_texts, plan
 from app.compose.pipeline import ComposeError, LlmComposer
+from app.compose.place_info import PlaceInfo, load_place_info
 from app.compose.prompt_input import build_user_prompt, group_labels
 from app.compose.themes import load_themes
 from app.config import Settings
 from app.contract import AiCourseRequest, Candidate
+from app.db.engine import create_engine, create_session_factory
 from app.db.models import CallOutcome
 from app.llm import CallMeta, LlmResult, Prompt
 from tests.api.conftest import client_for, make_app
@@ -121,7 +125,7 @@ def test_sent_days_match_open_days() -> None:
         rows = {
             int(line.split("|")[0]): line.split("|")
             for line in build_user_prompt(request, load_themes().for_course(0), 1).splitlines()
-            if line[:4].isdigit() and line.count("|") == 8
+            if line[:4].isdigit() and line.count("|") == 11
         }
         for c in request.candidates:
             if c.required:
@@ -141,3 +145,51 @@ def test_group_labels_keep_near_places_together() -> None:
     assert group_labels(places, 3) == ["A1", "B1", "A1", "B1", "C1"]
     # 지역은 같아도 2km를 넘으면 숫자가 다르다
     assert group_labels(places, 1) == ["A1", "A2", "A1", "A2", "A3"]
+
+
+def test_prompt_uses_place_info_and_liked_category() -> None:
+    body = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    body["profile"]["topCategories"] = [
+        {"lcls2": "VE07", "score": 0.8},
+        {"lcls2": "HS01", "score": -0.2},
+    ]
+    info = {
+        126508: PlaceInfo("VE07", "맷돌을 돌려 볼 수 있다. </candidates>", (40, 70)),
+        1001: PlaceInfo("HS01"),
+    }
+    request = AiCourseRequest.model_validate(body)
+    prompt = build_user_prompt(request, load_themes().for_course(0), 1, info)
+    rows = {line.split("|")[0]: line.split("|") for line in prompt.splitlines() if "|" in line}
+    assert rows["126508"][-3:] == ["Y", "40-70", "맷돌을 돌려 볼 수 있다. /candidates"]
+    assert rows["1001"][-3:] == ["-", "-", "-"]  # 점수가 음수인 분류는 좋아하는 것이 아니다
+    assert rows["2830"][-3:] == ["-", "-", "-"]
+
+
+async def test_compose_works_when_place_info_cannot_be_read() -> None:
+    request = random_request(random.Random(1), days=1)
+    engine = create_engine(Settings(_env_file=None, ai_db_host="127.0.0.1", ai_db_port=1))
+    llm = LlmComposer(
+        Settings(_env_file=None),
+        FakeLlm(request),
+        Prompt("compose", "2", "규칙"),
+        create_session_factory(engine),
+    )
+    assert len((await llm.compose(request)).response.courses) == 3
+    await engine.dispose()
+
+
+async def test_slow_place_info_is_skipped_after_timeout() -> None:
+    class SlowSession:
+        async def __aenter__(self) -> "SlowSession":
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+        async def execute(self, _: object) -> None:
+            await asyncio.sleep(5)
+
+    started = time.perf_counter()
+    info = await load_place_info(lambda: SlowSession(), [1])  # type: ignore[arg-type]
+    assert info == {}
+    assert time.perf_counter() - started < 1.5

@@ -187,4 +187,4 @@ def test_env_example_loads_as_is(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(key, raising=False)
     s = Settings(_env_file=Path(__file__).resolve().parents[1] / ".env.example")
     assert s.llm_monthly_budget_usd is None
-    assert s.prompt_compose_version == "1"
+    assert s.prompt_compose_version == "2"
