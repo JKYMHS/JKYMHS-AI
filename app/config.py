@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     summary_max_chars: int = Field(default=60, gt=0)  # 코스 요약 길이 한도 (TRD 5.6)
     title_max_chars: int = Field(default=20, gt=0)  # 코스 제목 길이 한도 (TRD 5.6)
     prompt_compose_version: str | None = "1"  # `prompts/compose.v{버전}.txt` (TRD 5.8)
+    prompt_profile_version: str | None = "1"  # 장소 보강 배치 (TRD 7)
     # 자체 점검·보정(TRD 5.4)에서 체류 시간을 줄일 때의 하한(분).
     # Spring은 30–300분 밖의 체류 시간을 90분으로 바꾸므로 30 아래로는 내리지 않는다.
     repair_min_stay_min: int = Field(default=30, ge=30, le=300)

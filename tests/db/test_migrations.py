@@ -43,10 +43,10 @@ def upgrade_sql() -> str:
     return buffer.getvalue()
 
 
-def test_single_head_0002() -> None:
+def test_single_head_0003() -> None:
     script = ScriptDirectory.from_config(_config())
-    assert script.get_heads() == ["0002"]
-    assert [r.revision for r in script.walk_revisions()] == ["0002", "0001"]
+    assert script.get_heads() == ["0003"]
+    assert [r.revision for r in script.walk_revisions()] == ["0003", "0002", "0001"]
 
 
 def test_creates_tables_in_ai_only(upgrade_sql: str) -> None:
@@ -108,14 +108,14 @@ def _model_schema() -> dict[str, dict[str, str]]:
 
 
 def test_migration_ddl_matches_models(upgrade_sql: str) -> None:
-    # 0001의 CREATE TABLE에 0002의 ALTER를 적용한 결과가 모델과 같다.
+    # 모든 리비전을 적용한 결과가 모델과 같다.
     migrated = _schema_after(upgrade_sql)
     migrated.pop("alembic_version")
     assert migrated == _model_schema()
 
 
 def test_primary_keys_and_options_unchanged_by_0002(upgrade_sql: str) -> None:
-    # 0002는 열만 바꾼다. 테이블 정의(기본 키·옵션)는 0001 그대로이며 모델과 같다.
+    # 테이블을 만든 리비전의 기본 키가 모델과 같다.
     statements = {
         m.group(1): m.group(0)
         for m in re.finditer(r"CREATE TABLE (\w+) \(.*?\n\)[^\n]*;", upgrade_sql, re.S)
@@ -152,6 +152,16 @@ def test_0002_round_trip_restores_0001() -> None:
     )
 
 
+def test_0003_adds_and_drops_only_place_categories() -> None:
+    up, down = io.StringIO(), io.StringIO()
+    command.upgrade(_config(up), "0002:0003", sql=True)
+    command.downgrade(_config(down), "0003:0002", sql=True)
+
+    assert re.findall(r"CREATE TABLE (\w+)", up.getvalue()) == ["place_categories"]
+    assert re.findall(r"DROP TABLE (\w+)", down.getvalue()) == ["place_categories"]
+    assert "ALTER TABLE" not in up.getvalue() + down.getvalue()
+
+
 def test_migration_indexes_match_models(upgrade_sql: str) -> None:
     actual = {line.strip() for line in re.findall(r"^CREATE INDEX .*?;$", upgrade_sql, re.M)}
     expected = {
@@ -186,7 +196,7 @@ def test_refuses_non_ai_target(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_downgrade_drops_everything() -> None:
     buffer = io.StringIO()
-    command.downgrade(_config(buffer), "0002:base", sql=True)
+    command.downgrade(_config(buffer), "0003:base", sql=True)
     sql = buffer.getvalue()
     dropped = set(re.findall(r"DROP TABLE (\w+)", sql))
     assert dropped == set(Base.metadata.tables)

@@ -75,6 +75,17 @@ class PlaceProfile(Base):
     updated_at: Mapped[datetime] = mapped_column(DATETIME6, nullable=False)
 
 
+class PlaceCategory(Base):
+    """관광지·축제의 중분류 코드 사본. 개요가 없는 장소도 담는다(`jkymhs.contents.lcls2`)."""
+
+    __tablename__ = "place_categories"
+    __table_args__ = TABLE_OPTIONS
+
+    content_id: Mapped[int] = mapped_column(BIGINT, primary_key=True, autoincrement=False)
+    lcls2: Mapped[str | None] = mapped_column(String(6), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DATETIME6, nullable=False)
+
+
 class CourseOutput(Base):
     """3.3 코스 구성 결과 요약. 사용자 정보와 출발지는 넣지 않는다. 90일 보관."""
 

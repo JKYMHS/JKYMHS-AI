@@ -7,22 +7,14 @@
    이름만 바꾼 열(`stop_reason`, `cache_read_tokens`)의 값이 남는다.
 2. `alembic check`: 모델과 DB 사이에 autogenerate 차이가 없다.
 3. 기록기로 한 행을 쓰고 읽는다.
-4. `downgrade -1` → 0001의 열로 돌아오고 행이 남는다 → 다시 `upgrade head` → `alembic check`.
+4. `downgrade 0001` → 0001의 열로 돌아오고 행이 남는다 → 다시 `upgrade head` → `alembic check`.
 운영 DB 설정(`.env`의 `AI_DB_*`)은 쓰지 않는다. 접속 정보는 모두 이 컨테이너 값으로 덮어쓴다.
 
     RUN_MYSQL_TESTS=1 uv run pytest tests/llm/test_call_log_mysql.py
 """
 
-import os
-import subprocess
-import sys
-import time
-import uuid
-from collections.abc import Iterator
 from datetime import datetime
-from pathlib import Path
 
-import pytest
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -30,80 +22,11 @@ from app.config import Settings
 from app.db.engine import create_engine, create_session_factory
 from app.db.models import AiCallLog, CallOutcome, CallPurpose
 from app.llm.call_log import CallLogEntry, SqlCallRecorder
+from tests.mysql import alembic, mysql_settings, requires_mysql
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("RUN_MYSQL_TESTS") != "1",
-    reason="RUN_MYSQL_TESTS=1일 때만 임시 MySQL 컨테이너로 실행",
-)
+__all__ = ["mysql_settings"]  # 가져온 픽스처
 
-ROOT = Path(__file__).resolve().parents[2]
-PASSWORD = "test-only"
-
-
-def _docker(*args: str) -> str:
-    return subprocess.run(
-        ["docker", *args], check=True, capture_output=True, text=True
-    ).stdout.strip()
-
-
-@pytest.fixture(scope="module")
-def mysql_settings() -> Iterator[Settings]:
-    name = f"ai-calllog-test-{uuid.uuid4().hex[:8]}"
-    _docker(
-        "run", "-d", "--rm", "--name", name,
-        "-e", f"MYSQL_ROOT_PASSWORD={PASSWORD}", "-e", "MYSQL_DATABASE=ai",
-        "-p", "127.0.0.1::3306", "mysql:8.4",
-    )  # fmt: skip
-    try:
-        port = int(_docker("port", name, "3306/tcp").splitlines()[0].rsplit(":", 1)[1])
-        # 초기화 중 임시 서버는 TCP를 열지 않는다. TCP로 응답하면 준비된 것이다.
-        deadline = time.monotonic() + 120
-        while True:
-            ping = subprocess.run(
-                ["docker", "exec", name, "mysqladmin", "ping", "-h127.0.0.1",
-                 "-uroot", f"-p{PASSWORD}", "--silent"],
-                capture_output=True,
-            )  # fmt: skip
-            if ping.returncode == 0:
-                break
-            if time.monotonic() > deadline:
-                pytest.fail("임시 MySQL이 120초 안에 준비되지 않음")
-            time.sleep(1)
-
-        yield Settings(
-            _env_file=None,
-            ai_db_host="127.0.0.1",
-            ai_db_port=port,
-            ai_db_user="root",
-            ai_db_password=PASSWORD,
-            ai_db_name="ai",
-        )
-    finally:
-        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
-
-
-def _alembic(settings: Settings, *args: str) -> subprocess.CompletedProcess[str]:
-    """이 컨테이너만 가리키는 환경으로 alembic을 실행한다 (`.env`의 DB 설정은 쓰지 않음)."""
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith(("AI_DB_", "JKYMHS_DB_"))
-    }
-    env |= {
-        "AI_DB_HOST": settings.ai_db_host,
-        "AI_DB_PORT": str(settings.ai_db_port),
-        "AI_DB_USER": settings.ai_db_user,
-        "AI_DB_PASSWORD": settings.ai_db_password.get_secret_value(),
-        "AI_DB_NAME": settings.ai_db_name,
-    }
-    return subprocess.run(
-        [sys.executable, "-m", "alembic", *args],
-        check=True,
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
+pytestmark = requires_mysql
 
 
 async def _columns(engine: AsyncEngine, table: str) -> set[str]:
@@ -219,9 +142,9 @@ async def test_migrations_and_recorder(mysql_settings: Settings) -> None:
     engine = create_engine(mysql_settings, null_pool=True)
     try:
         # 1. 0001에 Gemini 때 행을 넣고 0002로 올린다.
-        _alembic(mysql_settings, "upgrade", "0001")
+        alembic(mysql_settings, "upgrade", "0001")
         await _insert_gemini_era_rows(engine)
-        _alembic(mysql_settings, "upgrade", "head")
+        alembic(mysql_settings, "upgrade", "head")
 
         logs = await _columns(engine, "ai_call_logs")
         assert logs >= CLAUDE_LOG_COLUMNS
@@ -247,13 +170,13 @@ async def test_migrations_and_recorder(mysql_settings: Settings) -> None:
         assert tuple(legacy_stats) == (192, 0)
 
         # 2. 모델과 DB 사이 autogenerate 차이 없음
-        _alembic(mysql_settings, "check")
+        alembic(mysql_settings, "check")
 
         # 3. 기록기로 쓰고 읽기
         await _write_and_read(engine)
 
-        # 4. 한 단계 되돌리고 다시 올리기
-        _alembic(mysql_settings, "downgrade", "-1")
+        # 4. 0001로 되돌리고 다시 올리기
+        alembic(mysql_settings, "downgrade", "0001")
         logs = await _columns(engine, "ai_call_logs")
         assert logs >= GEMINI_LOG_COLUMNS
         assert not logs & CLAUDE_LOG_COLUMNS
@@ -267,8 +190,8 @@ async def test_migrations_and_recorder(mysql_settings: Settings) -> None:
         assert count == 3
         assert finish == "end_turn"
 
-        _alembic(mysql_settings, "upgrade", "head")
-        _alembic(mysql_settings, "check")
+        alembic(mysql_settings, "upgrade", "head")
+        alembic(mysql_settings, "check")
         await _write_and_read(engine)
     finally:
         await engine.dispose()
