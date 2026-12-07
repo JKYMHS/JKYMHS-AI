@@ -8,9 +8,14 @@
 - 후보·조건·규칙 변환: `recommendation/service/RecommendationWorker`
 - `rest_days` 열: `content/service/RestDays`
 
-사용자 테이블을 읽지 않으므로 인기·취향·여행 스타일 점수와 감점은 없다고 본다. 그래서 점수는
-실내 선호뿐이고, 같은 점수는 `contentid` 순이다. 영업시간·쉬는 요일·축제 기간은 Spring이 적재할 때
+인기 점수(`contents.popularity_score`)는 장소의 열이므로 Spring과 같이 쓴다. 사용자 테이블을
+읽지 않으므로 취향·여행 스타일 점수와 감점(다시 추천)은 없다고 본다. 그래서 점수는
+`min(인기, 1000) / 1000 × 0.4`에 실내 선호(±0.15)를 더한 값이고, 같은 점수는 인기 점수 높은 순,
+그다음 `contentid` 순이다. 영업시간·쉬는 요일·축제 기간은 Spring이 적재할 때
 `contents`에 해석해 둔 열을 그대로 쓴다.
+
+`allowOverPace`(꼭 포함이 많을 때 하루 최대를 올림)는 모사하지 않는다. 꼭 포함 장소는 `일수 ×
+하루 최대 장소 수` 이하(최대 2곳)로 제한하므로 올릴 일이 없다.
 
 같은 장소 목록과 `seed`면 같은 요청이 나온다.
 """
@@ -28,6 +33,7 @@ POOL_SIZE = 200
 """`recommendation.candidate-pool-size`"""
 CANDIDATE_LIMIT = 40
 """`recommendation.candidate-limit`"""
+_POPULARITY_WEIGHT = 0.4
 _INDOOR_BONUS = 0.15
 _MIN_CANDIDATES_PER_DAY = 2
 
@@ -74,6 +80,8 @@ class Place:
     last_entry_time: time | None = None
     rest_days: str | None = None
     """`"MON,TUE"` / `"NONE"`(쉬는 날 없음) / `None`(모름)."""
+    popularity: int = 0
+    """`popularity_score` (0~1000)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,16 +172,17 @@ def candidates_for(
 ) -> list[Candidate]:
     """`CandidateService.rank`: 풀 200곳 → 점수 순 40곳 + 꼭 포함."""
 
-    def order(place: Place) -> tuple[float, int]:
-        score = 0.0
+    def order(place: Place) -> tuple[float, int, int]:
+        score = min(place.popularity, 1000) / 1000.0 * _POPULARITY_WEIGHT
         if indoor and place.io == "INDOOR":
-            score = _INDOOR_BONUS
+            score += _INDOOR_BONUS
         elif indoor and place.io == "OUTDOOR":
-            score = -_INDOOR_BONUS
-        return -score, place.content_id
+            score -= _INDOOR_BONUS
+        return -score, -place.popularity, place.content_id
 
     pool = sorted(
-        (p for p in places if _visitable(p, region, start, end)), key=lambda p: p.content_id
+        (p for p in places if _visitable(p, region, start, end)),
+        key=lambda p: (-p.popularity, p.content_id),
     )[:POOL_SIZE]
     required = set(required_ids)
     top = sorted((p for p in pool if p.content_id not in required), key=order)[:CANDIDATE_LIMIT]

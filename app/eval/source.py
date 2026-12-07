@@ -12,7 +12,7 @@ _PLACES = text(
     "SELECT c.id, c.content_type, c.name, c.latitude, c.longitude, c.sido_region_id, "
     "c.region_id, tc.name AS category, c.io_type, c.event_start_date, c.event_end_date, "
     "c.event_start_time, c.event_end_time, c.open_time, c.close_time, c.last_entry_time, "
-    "c.rest_days "
+    "c.rest_days, c.popularity_score "
     "FROM contents c LEFT JOIN tour_classifications tc ON tc.code = c.lcls3 "
     "WHERE c.is_deleted = 0 AND c.content_type IN ('ATTRACTION', 'FESTIVAL')"
 )
@@ -44,6 +44,7 @@ async def load(settings: Settings) -> tuple[list[Place], list[Region]]:
                     close_time=as_time(row.close_time),
                     last_entry_time=as_time(row.last_entry_time),
                     rest_days=row.rest_days,
+                    popularity=row.popularity_score,
                 )
                 for row in await connection.execute(_PLACES)
             ]

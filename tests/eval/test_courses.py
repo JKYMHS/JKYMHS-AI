@@ -13,7 +13,7 @@ from app.config import Settings
 from app.contract import AiCourseRequest
 from app.db.models import CallOutcome
 from app.eval.builder import Case, generate_cases
-from app.eval.courses import evaluate, main
+from app.eval.courses import _run, evaluate, main
 from app.llm import CallMeta, LlmResult, Prompt
 from tests.eval.test_builder import REGIONS, world
 
@@ -113,3 +113,62 @@ def test_stops_before_connecting(
     with pytest.raises(SystemExit) as stop:
         main(argv)
     assert message in str(stop.value) + capsys.readouterr().err
+
+
+def _stub_run(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    calls: list[dict[str, Any]] = []
+
+    async def run(_: Settings, **kwargs: Any) -> None:
+        calls.append(kwargs)
+
+    settings = Settings(_env_file=None, ai_db_user="u", anthropic_api_key="k")
+    monkeypatch.setattr("app.eval.courses.get_settings", lambda: settings)
+    monkeypatch.setattr("app.eval.courses._run", run)
+    return calls
+
+
+def test_announces_the_claude_calls_before_a_real_run(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = _stub_run(monkeypatch)
+    main(["--requests", "20"])
+    assert "요청 20건, Claude 호출 약 60번 이상" in capsys.readouterr().out
+    assert calls == [{"count": 20, "seed": 1, "dry_run": False}]
+
+
+def test_more_than_20_requests_need_yes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = _stub_run(monkeypatch)
+    with pytest.raises(SystemExit) as stop:
+        main(["--requests", "21"])
+    assert "--yes" in str(stop.value)
+    assert calls == []
+    main(["--requests", "21", "--yes"])
+    assert "요청 21건, Claude 호출 약 63번 이상" in capsys.readouterr().out
+    assert len(calls) == 1
+
+
+def test_dry_run_needs_no_yes_and_calls_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = _stub_run(monkeypatch)
+    main(["--requests", "500", "--dry-run"])
+    assert "Claude 호출" not in capsys.readouterr().out
+    assert calls[0]["dry_run"] is True
+
+
+async def test_unreadable_jkymhs_is_a_short_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def refuse(_: Settings) -> Any:
+        raise ConnectionRefusedError("host=10.1.2.3 user=ai_server")
+
+    monkeypatch.setattr("app.eval.courses.load", refuse)
+    with pytest.raises(SystemExit) as stop:
+        await _run(Settings(_env_file=None, ai_db_user="u"), count=1, seed=1, dry_run=True)
+    message = str(stop.value)
+    assert stop.value.code == message
+    assert "jkymhs 콘텐츠 테이블을 읽지 못했습니다" in message
+    assert "DB.md 6" in message
+    assert "ConnectionRefusedError" in message
+    assert "10.1.2.3" not in message
+    assert "ai_server" not in message

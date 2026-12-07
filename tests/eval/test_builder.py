@@ -174,6 +174,33 @@ def test_pool_is_200_before_scoring() -> None:
     assert 201 not in pick(places, indoor=True)
 
 
+def test_popularity_decides_the_pool_and_the_top_40() -> None:
+    places = [place(i) for i in range(1, 251)] + [place(300, popularity=10)]
+    # 풀(200곳)과 40곳 모두 인기 점수가 높은 장소가 먼저다
+    assert pick(places)[0] == 300
+    assert pick([*places, place(301, popularity=5)])[:2] == [300, 301]
+    assert 250 not in pick(places)
+    boosted = [*places, *[place(i, popularity=1) for i in range(301, 361)]]
+    assert pick(boosted) == [300, *range(301, 340)]
+
+
+def test_popularity_score_is_capped_at_1000_and_ties_go_to_popularity() -> None:
+    places = [
+        place(1, popularity=1000),
+        place(2, popularity=1500),
+        place(3, popularity=2000),
+        place(4, popularity=999),
+    ]
+    assert pick(places) == [3, 2, 1, 4]
+
+
+def test_popularity_and_indoor_scores_add_up() -> None:
+    places = [place(1, io="OUTDOOR", popularity=1000), place(2, io="INDOOR", popularity=500)]
+    # 0.4 - 0.15 = 0.25 < 0.2 + 0.15 = 0.35
+    assert pick(places, indoor=True) == [2, 1]
+    assert pick(places) == [1, 2]
+
+
 def test_required_is_added_beyond_40_and_marked() -> None:
     places = [place(i) for i in range(1, 251)]
     candidates = candidates_for(

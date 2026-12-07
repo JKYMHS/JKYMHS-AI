@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -22,8 +23,6 @@ pytestmark = pytest.mark.skipif(
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-NAME = "t3-1-eval-mysql"
-PORT = 33031
 PASSWORD = "test-only"
 
 SCHEMA = """
@@ -77,7 +76,7 @@ def _content(
         "event_start_date, event_end_date, event_start_time, event_end_time, "
         "popularity_score, wish_count, is_deleted) VALUES "
         f"({content_id}, '{kind}', 12, '장소{content_id}', {lat}, {lng}, {sido}, {region}, "
-        f"'VE070100', {io}, {hours}, {rest}, {event}, 0, 0, {deleted});"
+        f"'VE070100', {io}, {hours}, {rest}, {event}, {content_id * 7 % 50 * 20}, 0, {deleted});"
     )
 
 
@@ -100,43 +99,52 @@ def _data() -> str:
     return "\n".join(rows)
 
 
-def _mysql(sql: str) -> None:
+def _docker(*args: str) -> str:
+    return subprocess.run(
+        ["docker", *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _mysql(name: str, sql: str) -> None:
     subprocess.run(
-        ["docker", "exec", "-i", NAME, "mysql", "-uroot", f"-p{PASSWORD}",
+        ["docker", "exec", "-i", name, "mysql", "-uroot", f"-p{PASSWORD}",
          "--default-character-set=utf8mb4", "jkymhs"],
         input=sql, text=True, check=True, capture_output=True,
     )  # fmt: skip
 
 
 @pytest.fixture(scope="module")
-def database() -> Iterator[None]:
-    subprocess.run(
-        ["docker", "run", "-d", "--rm", "--name", NAME,
-         "-e", f"MYSQL_ROOT_PASSWORD={PASSWORD}", "-e", "MYSQL_DATABASE=jkymhs",
-         "-p", f"127.0.0.1:{PORT}:3306", "mysql:8.4"],
-        check=True, capture_output=True,
+def database() -> Iterator[int]:
+    """임시 MySQL을 띄우고 포트(docker가 고른 값)를 돌려준다."""
+    name = f"eval-courses-test-{uuid.uuid4().hex[:8]}"
+    _docker(
+        "run", "-d", "--rm", "--name", name,
+        "-e", f"MYSQL_ROOT_PASSWORD={PASSWORD}", "-e", "MYSQL_DATABASE=jkymhs",
+        "-p", "127.0.0.1::3306", "mysql:8.4",
     )  # fmt: skip
     try:
+        port = int(_docker("port", name, "3306/tcp").splitlines()[0].rsplit(":", 1)[1])
         deadline = time.monotonic() + 120
         while subprocess.run(
-            ["docker", "exec", NAME, "mysqladmin", "ping", "-h127.0.0.1",
+            ["docker", "exec", name, "mysqladmin", "ping", "-h127.0.0.1",
              "-uroot", f"-p{PASSWORD}", "--silent"],
             capture_output=True,
         ).returncode:  # fmt: skip
             if time.monotonic() > deadline:
                 pytest.fail("임시 MySQL이 120초 안에 준비되지 않음")
             time.sleep(1)
-        _mysql(SCHEMA + _data())
+        _mysql(name, SCHEMA + _data())
         _mysql(
+            name,
             f"CREATE USER 'reader'@'%' IDENTIFIED BY '{PASSWORD}';"
-            "GRANT SELECT ON jkymhs.* TO 'reader'@'%';"
+            "GRANT SELECT ON jkymhs.* TO 'reader'@'%';",
         )
-        yield
+        yield port
     finally:
-        subprocess.run(["docker", "rm", "-f", NAME], capture_output=True)
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
 
 
-def _run(*args: str) -> str:
+def _run(port: int, *args: str, user: str = "reader") -> subprocess.CompletedProcess[str]:
     env = {
         key: value
         for key, value in os.environ.items()
@@ -144,8 +152,8 @@ def _run(*args: str) -> str:
     }
     env |= {
         "AI_DB_HOST": "127.0.0.1",
-        "AI_DB_PORT": str(PORT),
-        "AI_DB_USER": "reader",
+        "AI_DB_PORT": str(port),
+        "AI_DB_USER": user,
         "AI_DB_PASSWORD": PASSWORD,
         "ANTHROPIC_API_KEY": "",
     }
@@ -154,12 +162,13 @@ def _run(*args: str) -> str:
         cwd=ROOT, env=env, capture_output=True, text=True,
     )  # fmt: skip
     print(done.stdout, done.stderr)
+    return done
+
+
+def test_dry_run(database: int) -> None:
+    done = _run(database, "--requests", "20", "--dry-run")
     assert done.returncode == 0, done.stderr
-    return done.stdout
-
-
-def test_dry_run(database: None) -> None:
-    out = _run("--requests", "20", "--dry-run")
+    out = done.stdout
     # 삭제된 장소와 음식점은 읽지 않는다: 60 + 30 + 3 + 축제 1
     assert "장소 94곳" in out
     assert "| 서울특별시 |" in out
@@ -167,4 +176,13 @@ def test_dry_run(database: None) -> None:
     assert "| 합계 | 20 |" in out
     assert "AI 미호출" in out
     assert "LLM 호출 없음" in out
-    assert _run("--requests", "20", "--dry-run") == out
+    assert _run(database, "--requests", "20", "--dry-run").stdout == out
+
+
+def test_unreadable_database_exits_with_a_short_message(database: int) -> None:
+    done = _run(database, "--requests", "1", "--dry-run", user="nobody")
+    assert done.returncode == 1
+    assert "jkymhs 콘텐츠 테이블을 읽지 못했습니다" in done.stderr
+    assert "Traceback" not in done.stderr
+    assert "127.0.0.1" not in done.stderr
+    assert "nobody" not in done.stderr
