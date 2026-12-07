@@ -22,6 +22,7 @@ TRD_KEYS = {
     "PROMPT_COMPOSE_VERSION",
     "UVICORN_WORKERS",
     "LLM_MONTHLY_BUDGET_USD",
+    "ALERT_WEBHOOK_URL",
 }
 
 # Gemini에서 Claude로 바꾸며 지운 키
@@ -80,6 +81,7 @@ def test_defaults_match_trd(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s.ai_api_key.get_secret_value() == ""
     assert s.anthropic_api_key.get_secret_value() == ""
     assert s.llm_monthly_budget_usd is None
+    assert s.alert_webhook_url.get_secret_value() == ""
 
 
 def test_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -104,12 +106,13 @@ def test_secrets_hidden_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AI_API_KEY", "top-secret")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "anthropic-secret")
     monkeypatch.setenv("AI_DB_PASSWORD", "db-secret")
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", "https://hooks.example/webhook-secret")
 
     s = Settings(_env_file=None)
 
     assert isinstance(s.ai_db_password, SecretStr)
     text = repr(s) + str(s.model_dump())
-    for secret in ("top-secret", "anthropic-secret", "db-secret"):
+    for secret in ("top-secret", "anthropic-secret", "db-secret", "webhook-secret"):
         assert secret not in text
 
 
