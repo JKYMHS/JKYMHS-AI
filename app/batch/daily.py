@@ -2,6 +2,7 @@
 
     python -m app.batch.daily          # 한 번 실행
     python -m app.batch.daily --loop   # 떠 있으면서 매일 04:00 KST에 실행
+    python -m app.batch.daily --date 2026-12-03   # 그날의 집계만 다시 (삭제·알림 없음)
 
 1. 전날(KST) `ai_call_logs`를 `ai_call_daily_stats`로 집계
 2. `ai_call_logs`·`course_outputs`에서 90일 지난 행 삭제 (이 두 테이블만 지운다)
@@ -20,8 +21,14 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.batch.alerts import evaluate, notify
-from app.batch.prices import load_prices
-from app.batch.stats import aggregate_day, compose_latencies, day_call_counts, month_cost
+from app.batch.prices import load_prices, unknown_models
+from app.batch.stats import (
+    aggregate_day,
+    compose_latencies,
+    day_call_counts,
+    day_models,
+    month_cost,
+)
 from app.config import Settings, get_settings
 from app.db.engine import create_engine, ensure_migration_target
 from app.db.models import AiCallLog, CourseOutput
@@ -61,52 +68,76 @@ async def purge_old(
     return deleted
 
 
-async def _aggregate(engine: AsyncEngine, day: date) -> None:
+Step = Callable[[], Awaitable[bool]]
+
+
+async def _aggregate(engine: AsyncEngine, day: date) -> bool:
     rows = await aggregate_day(engine, day, load_prices())
     logger.info("daily stats written", extra={"stat_date": day, "rows": rows})
+    return True
 
 
-async def _purge(engine: AsyncEngine, now: datetime) -> None:
+async def _purge(engine: AsyncEngine, now: datetime) -> bool:
     logger.info("old rows deleted", extra=await purge_old(engine, now))
+    return True
 
 
-async def _alert(engine: AsyncEngine, settings: Settings, day: date) -> None:
+async def _alert(engine: AsyncEngine, settings: Settings, day: date) -> bool:
+    prices = load_prices()
     calls, errors = await day_call_counts(engine, day)
     messages = evaluate(
         calls=calls,
         errors=errors,
         compose_latencies=await compose_latencies(engine, day),
-        month_cost=await month_cost(engine, day, load_prices()),
+        month_cost=await month_cost(engine, day, prices),
         budget_usd=settings.llm_monthly_budget_usd,
+        unknown_models=unknown_models(await day_models(engine, day), prices),
     )
-    await notify(day, messages, settings.alert_webhook_url.get_secret_value())
+    return await notify(day, messages, settings.alert_webhook_url.get_secret_value())
 
 
-async def run_once(settings: Settings, *, now: datetime | None = None) -> bool:
-    """전날 분을 처리한다. 모든 단계가 성공하면 True. `now`는 KST(시간대 정보 없음)."""
+async def _run_steps(
+    settings: Settings, day: date, plan: Callable[[AsyncEngine], list[tuple[str, Step]]]
+) -> bool:
+    """단계를 차례로 실행한다. 한 단계가 실패해도 나머지는 실행하고, 하나라도 실패하면 False."""
     if not settings.ai_db_user:
         logger.error("AI_DB_USER가 비어 있어 실행하지 않습니다")
         return False
     ensure_migration_target(settings)  # `ai` 스키마가 아니면 아무것도 지우거나 쓰지 않는다
-    now = now or now_kst()
-    day = now.date() - timedelta(days=1)
     engine = create_engine(settings, null_pool=True)
-    steps: list[tuple[str, Callable[[], Awaitable[None]]]] = [
-        ("aggregate", lambda: _aggregate(engine, day)),
-        ("purge", lambda: _purge(engine, now)),
-        ("alert", lambda: _alert(engine, settings, day)),
-    ]
     ok = True
     try:
-        for name, step in steps:
+        for name, step in plan(engine):
             try:
-                await step()
+                ok = await step() and ok
             except Exception:
                 ok = False
                 logger.exception("daily step failed", extra={"step": name, "stat_date": day})
     finally:
         await engine.dispose()
     return ok
+
+
+async def run_once(settings: Settings, *, now: datetime | None = None) -> bool:
+    """전날 분을 처리한다. 모든 단계가 성공하면(웹훅 전송 포함) True. `now`는 KST."""
+    now = now or now_kst()
+    day = now.date() - timedelta(days=1)
+    return await _run_steps(
+        settings,
+        day,
+        lambda engine: [
+            ("aggregate", lambda: _aggregate(engine, day)),
+            ("purge", lambda: _purge(engine, now)),
+            ("alert", lambda: _alert(engine, settings, day)),
+        ],
+    )
+
+
+async def run_aggregate(settings: Settings, day: date) -> bool:
+    """`day`의 집계만 다시 한다. 삭제와 알림은 하지 않는다."""
+    return await _run_steps(
+        settings, day, lambda engine: [("aggregate", lambda: _aggregate(engine, day))]
+    )
 
 
 def next_run(now: datetime) -> datetime:
@@ -138,14 +169,26 @@ async def run_loop(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.batch.daily")
     parser.add_argument("--loop", action="store_true", help="매일 04:00 KST에 실행")
+    parser.add_argument(
+        "--date",
+        type=date.fromisoformat,
+        metavar="YYYY-MM-DD",
+        help="그날의 집계만 다시 한다 (삭제·알림 없음). --loop와 같이 쓸 수 없다",
+    )
     args = parser.parse_args(argv)
+    if args.loop and args.date:
+        parser.error("--date는 --loop와 같이 쓸 수 없습니다")
     settings = get_settings()
     configure_logging(settings.log_level)
     if args.loop:
         asyncio.run(run_loop(lambda: run_once(settings)))
         return 0
     try:
-        return 0 if asyncio.run(run_once(settings)) else 1
+        if args.date:
+            ok = asyncio.run(run_aggregate(settings, args.date))
+        else:
+            ok = asyncio.run(run_once(settings))
+        return 0 if ok else 1
     except Exception:
         logger.exception("daily job failed")
         return 1

@@ -162,11 +162,22 @@ async def day_call_counts(engine: AsyncEngine, day: date) -> tuple[int, int]:
     return int(row[0]), int(row[1] or 0)
 
 
+async def day_models(engine: AsyncEngine, day: date) -> list[str]:
+    """`day`의 호출에 기록된 모델 이름 (중복 없이)."""
+    async with engine.connect() as conn:
+        return list(
+            await conn.scalars(
+                select(AiCallLog.model).where(_on_day(AiCallLog.created_at, day)).distinct()
+            )
+        )
+
+
 async def compose_latencies(engine: AsyncEngine, day: date) -> list[int]:
     """`day`의 코스 구성 전체 시간(`course_outputs.latency_ms`).
 
     LLM 호출 하나의 시간은 타임아웃(`COMPOSE_CALL_TIMEOUT_SEC`=12초)에서 끊기므로
-    12초 알림에는 요청 전체 시간을 쓴다. 코스를 못 만든 요청은 행이 없고 호출 오류로 잡힌다.
+    12초 알림에는 요청 전체 시간을 쓴다. 코스를 못 만든 요청(시간 초과 등으로 Spring이 기본 코스로
+    바꾼 것)은 `course_outputs`에 행이 없어 이 p95에서 빠지고, 호출 오류율로만 잡힌다.
     """
     async with engine.connect() as conn:
         return list(

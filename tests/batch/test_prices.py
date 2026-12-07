@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 
-from app.batch.prices import Usage, load_prices, total_cost
+from app.batch.prices import Usage, load_prices, total_cost, unknown_models
 
 MODEL = "claude-sonnet-5-5"
 MILLION = 1_000_000
@@ -43,3 +43,27 @@ def test_unknown_model_costs_zero_and_warns_once(caplog: pytest.LogCaptureFixtur
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
     assert vars(warnings[0])["model"] == "claude-unknown"
+
+
+@pytest.mark.parametrize(
+    ("model", "input_price", "output_price"),
+    [("claude-sonnet-5", 2, 10), ("claude-opus-5-5", 4, 20)],
+)
+def test_fallback_model_prices(model: str, input_price: int, output_price: int) -> None:
+    """거절 때 서버가 넘기는 대체 모델도 단가가 있다 (캐시 쓰기 1.25배, 읽기 0.1배, 배치 50%)."""
+    prices = load_prices()
+
+    def cost(usage: Usage) -> Decimal:
+        return total_cost([usage], prices)
+
+    assert cost(Usage(model, input_tokens=MILLION)) == input_price
+    assert cost(Usage(model, output_tokens=MILLION)) == output_price
+    assert cost(Usage(model, cache_write_tokens=MILLION)) == Decimal(input_price) * Decimal("1.25")
+    assert cost(Usage(model, cache_read_tokens=MILLION)) == Decimal(input_price) / 10
+    batch = total_cost([Usage(model, is_batch=True, input_tokens=MILLION)], prices)
+    assert batch == Decimal(input_price) / 2
+
+
+def test_unknown_models_lists_only_models_without_price() -> None:
+    models = ["claude-sonnet-5-5", "claude-z", "claude-a", "claude-z", "claude-opus-5-5"]
+    assert unknown_models(models, load_prices()) == ["claude-a", "claude-z"]

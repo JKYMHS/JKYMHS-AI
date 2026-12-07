@@ -24,6 +24,7 @@ def _evaluate(**overrides: Any) -> list[str]:
         "compose_latencies": [1000] * 100,
         "month_cost": Decimal("0"),
         "budget_usd": 100.0,
+        "unknown_models": [],
     }
     values.update(overrides)
     return evaluate(**values)
@@ -39,6 +40,21 @@ def test_error_rate_above_five_percent() -> None:
     assert "오류율" in message
     assert "6.0%" in message
     assert "6/100" in message
+
+
+def test_error_rate_exactly_five_percent_at_twenty_calls() -> None:
+    assert _evaluate(calls=20, errors=1) == []  # 5.0%
+    assert len(_evaluate(calls=20, errors=2)) == 1  # 10.0%
+
+
+@pytest.mark.parametrize(("calls", "alerts"), [(19, 0), (20, 1)])
+def test_error_alert_needs_twenty_calls(calls: int, alerts: int) -> None:
+    assert len(_evaluate(calls=calls, errors=calls, compose_latencies=[])) == alerts
+
+
+def test_unknown_models_are_reported_even_on_quiet_days() -> None:
+    [message] = _evaluate(calls=0, compose_latencies=[], unknown_models=["claude-z", "claude-a"])
+    assert message == "단가 없는 모델: claude-z, claude-a (비용 0으로 계산)"
 
 
 def test_p95_above_twelve_seconds() -> None:
@@ -96,7 +112,7 @@ def hook() -> Iterator[str]:
 
 
 async def test_webhook_posts_text(hook: str) -> None:
-    await notify(DAY, ["첫째", "둘째"], hook)
+    assert await notify(DAY, ["첫째", "둘째"], hook) is True
 
     [(path, content_type, body)] = _Hook.received
     assert path == SECRET_PATH
@@ -108,13 +124,13 @@ async def test_webhook_posts_text(hook: str) -> None:
 
 
 async def test_nothing_to_send(hook: str) -> None:
-    await notify(DAY, [], hook)
+    assert await notify(DAY, [], hook) is True
     assert _Hook.received == []
 
 
 async def test_without_webhook_only_warns(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING):
-        await notify(DAY, ["첫째"], "")
+        assert await notify(DAY, ["첫째"], "") is True  # 주소를 안 정한 것은 실패가 아니다
     [record] = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert "첫째" in str(vars(record)["alerts"])
 
@@ -129,7 +145,7 @@ async def test_webhook_url_never_logged(
 ) -> None:
     _Hook.status = status
     with caplog.at_level(logging.DEBUG):
-        await notify(DAY, ["첫째"], hook)
+        assert await notify(DAY, ["첫째"], hook) is (status == 200)
     assert "SECRET-TOKEN" not in _all_logged(caplog)
     if status == 500:
         assert any(vars(r).get("status") == 500 for r in caplog.records)
@@ -143,6 +159,6 @@ async def test_unreachable_webhook_does_not_raise(
     url: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.DEBUG):
-        await notify(DAY, ["첫째"], url)
+        assert await notify(DAY, ["첫째"], url) is False
     assert "SECRET-TOKEN" not in _all_logged(caplog)
     assert any("첫째" in str(vars(r).get("alerts")) for r in caplog.records)

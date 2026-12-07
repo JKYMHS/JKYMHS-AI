@@ -1,10 +1,11 @@
 """실행 시각과 반복 실행. DB 없이."""
 
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
+import app.batch.daily as daily
 from app.batch.daily import main, next_run, run_loop
 from app.config import get_settings
 
@@ -99,3 +100,36 @@ def test_one_shot_refuses_bad_db_settings(
     finally:
         get_settings.cache_clear()
     assert "db-secret" not in capsys.readouterr().out
+
+
+def test_date_cannot_be_combined_with_loop(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--loop", "--date", "2026-12-03"])
+    assert excinfo.value.code == 2
+    assert "--loop" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["2026-13-01", "12/03/2026", "yesterday"])
+def test_date_must_be_iso(value: str) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--date", value])
+    assert excinfo.value.code == 2
+
+
+@pytest.mark.parametrize(("ok", "code"), [(True, 0), (False, 1)])
+def test_date_runs_only_the_aggregation(
+    ok: bool, code: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[date] = []
+
+    async def aggregate_only(settings: object, day: date) -> bool:
+        calls.append(day)
+        return ok
+
+    async def must_not_run(*args: object, **kwargs: object) -> bool:
+        raise AssertionError("run_once는 --date에서 쓰지 않는다")
+
+    monkeypatch.setattr(daily, "run_aggregate", aggregate_only)
+    monkeypatch.setattr(daily, "run_once", must_not_run)
+    assert main(["--date", "2026-12-03"]) == code
+    assert calls == [date(2026, 12, 3)]

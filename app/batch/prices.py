@@ -1,6 +1,8 @@
 """LLM 비용 계산. 단가는 `config/llm_prices.json`에 둔다.
 
-단가는 100만 토큰당 USD다. `batch_discount`는 Message Batches 호출에서 깎는 비율(0.5 = 50%)이다.
+단가는 100만 토큰당 USD다. 코스 구성은 거절되면 서버가 다른 모델로 넘기므로(`fallbacks`)
+`ai_call_logs.model`에는 그 대체 모델도 올 수 있다. 캐시 쓰기는 입력의 1.25배, 읽기는 0.1배다.
+ `batch_discount`는 Message Batches 호출에서 깎는 비율(0.5 = 50%)이다.
 """
 
 import logging
@@ -41,6 +43,11 @@ class Usage:
 
 def load_prices(path: Path = PRICES_PATH) -> dict[str, ModelPrice]:
     return TypeAdapter(dict[str, ModelPrice]).validate_json(path.read_bytes())
+
+
+def unknown_models(models: Iterable[str], prices: dict[str, ModelPrice]) -> list[str]:
+    """단가가 없는 모델 이름 (중복 없이 정렬)."""
+    return sorted({model for model in models if model not in prices})
 
 
 def total_cost(usages: Iterable[Usage], prices: dict[str, ModelPrice]) -> Decimal:

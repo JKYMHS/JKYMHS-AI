@@ -21,7 +21,7 @@ import pytest
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.batch.daily import purge_old, run_once
+from app.batch.daily import purge_old, run_aggregate, run_once
 from app.batch.prices import load_prices
 from app.batch.stats import month_cost
 from app.config import Settings
@@ -314,7 +314,7 @@ async def test_webhook_failure_does_not_stop_the_job(
     )
 
     with caplog.at_level(logging.DEBUG):
-        assert await run_once(broken, now=NOW)
+        assert not await run_once(broken, now=NOW)  # 웹훅 실패는 종료 코드에 드러난다
 
     assert [s.calls for s in await _stats(engine)] == [20]
     assert await _count(engine, AiCallLog) == 20  # 91일 된 행은 지움
@@ -340,3 +340,52 @@ async def test_failed_step_does_not_block_the_others(
 
     assert await _count(engine, AiCallLog) == 1  # 집계가 실패해도 삭제는 했다
     assert [vars(r)["step"] for r in caplog.records if "step" in vars(r)] == ["aggregate"]
+
+
+async def test_webhook_failure_makes_the_run_fail_but_aggregation_is_done(
+    settings: Settings, engine: AsyncEngine
+) -> None:
+    await _add(engine, *(_call(MIDNIGHT, outcome=CallOutcome.ERROR) for _ in range(20)))
+    broken = settings.model_copy(
+        update={
+            "alert_webhook_url": Settings(
+                _env_file=None, alert_webhook_url="http://127.0.0.1:1/hook"
+            ).alert_webhook_url
+        }
+    )
+
+    assert not await run_once(broken, now=NOW)
+    assert [s.calls for s in await _stats(engine)] == [20]
+
+
+async def test_unknown_model_cost_zero_and_alert(
+    settings: Settings, engine: AsyncEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _add(engine, _call(MIDNIGHT, model="claude-z"), _call(MIDNIGHT, model=MODEL))
+
+    with caplog.at_level(logging.WARNING):
+        assert await run_once(settings, now=NOW)
+
+    costs = {s.model: s.cost_usd for s in await _stats(engine)}
+    assert costs["claude-z"] == Decimal("0")
+    assert costs[MODEL] > 0
+    [warning] = [r for r in caplog.records if "alerts" in vars(r)]
+    assert vars(warning)["alerts"] == ["단가 없는 모델: claude-z (비용 0으로 계산)"]
+
+
+async def test_aggregate_only_does_not_purge_or_alert(
+    settings: Settings, engine: AsyncEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    old = NOW - timedelta(days=100)
+    await _add(
+        engine,
+        *(_call(MIDNIGHT, outcome=CallOutcome.ERROR, model="claude-z") for _ in range(20)),
+        _call(old),
+    )
+
+    with caplog.at_level(logging.WARNING):
+        assert await run_aggregate(settings, DAY)
+
+    assert [s.calls for s in await _stats(engine)] == [20]
+    assert await _count(engine, AiCallLog) == 21  # 지우지 않음
+    assert not [r for r in caplog.records if "alerts" in vars(r)]  # 알리지 않음
